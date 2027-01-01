@@ -23,13 +23,12 @@
   var MORE_OCCASIONS = ["Brunch", "Night out", "Wedding guest", "Party", "Beach"];
   var WEATHER = ["Hot", "Mild", "Cool", "Rainy"];
 
-  var LS = { key: "aicloset.openaiKey", settings: "aicloset.settings", demo: "aicloset.demo" };
+  var LS = { geminiKey: "aicloset.geminiKey", settings: "aicloset.settings", demo: "aicloset.demo" };
   var DEFAULT_SETTINGS = {
     closetName: "My wardrobe",
-    visionModel: "gpt-6-luna",
-    imageModel: "gpt-image-2.5-flare",
-    imageQuality: "medium",
-    autoFlat: false
+    geminiModel: "gemini-3.6-flash",
+    autoFlat: false,
+    pinterest: ""
   };
 
   // ======================================================================
@@ -180,11 +179,9 @@
     urls: new Map() // blob -> object URL cache
   };
 
-  function apiKey() { return (lsGet(LS.key, "") || "").trim(); }
-  function hasKey() { return apiKey().length > 0; }
-  // Demo AI is used when demo mode is on and there is no key.
-  function useMockAI() { return state.demo && !hasKey(); }
-  function aiAvailable() { return hasKey() || state.demo; }
+  function geminiKey() { return (lsGet(LS.geminiKey, "") || "").trim(); }
+  function hasGeminiKey() { return geminiKey().length > 0; }
+  function aiAvailable() { return true; }
 
   function urlFor(blob) {
     if (!blob) return "";
@@ -438,184 +435,444 @@
   }
 
   // ======================================================================
-  // OpenAI API (called directly from the browser)
+  // Free On-Device AI Engine (Transformers.js Blob Worker + Canvas Colors + Local Stylist)
+  // + Optional Free Google Gemini API (silent fallback to local engine)
   // ======================================================================
-  var OPENAI_BASE = "https://api.openai.com/v1";
+  var CAT_IDS = CATEGORIES.map(function (c) { return c.id; });
+  var LOUD_PATTERNS = ["striped", "checked", "plaid", "floral", "graphic", "printed", "polka dot", "animal", "colorblock"];
+  var NEUTRAL_COLORS = ["black", "white", "ivory", "cream", "stone", "beige", "tan", "camel", "brown", "charcoal", "gray", "grey", "light gray", "navy", "denim", "khaki", "olive", "silver", "gold", "off-white", "taupe", "sand"];
 
-  function apiError(res, body) {
-    var msg = "";
-    try {
-      var j = typeof body === "string" ? JSON.parse(body) : body;
-      msg = j && j.error && j.error.message ? j.error.message : "";
-    } catch (e) { /* not json */ }
-    var friendly;
-    if (res.status === 401) friendly = "OpenAI rejected the API key. Check it in Settings.";
-    else if (res.status === 403) friendly = "This API key isn't allowed to use that model." + (msg ? " " + msg : "");
-    else if (res.status === 404) friendly = "Model not found. Pick another model in Settings." + (msg ? " " + msg : "");
-    else if (res.status === 429) friendly = "OpenAI rate limit or quota reached. Check your API billing, or try again in a minute.";
-    else if (res.status >= 500) friendly = "OpenAI had a server error. Try again shortly.";
-    else friendly = "OpenAI request failed (" + res.status + ")." + (msg ? " " + msg : "");
-    var err = new Error(friendly);
-    err.status = res.status;
-    return err;
+  // Named wardrobe color palette for canvas pixel mapping & color harmony
+  var COLOR_TABLE = [
+    { name: "black", rgb: [24, 24, 26], hex: "#1c1c1e", neutral: true, hue: -1 },
+    { name: "charcoal", rgb: [62, 65, 70], hex: "#3e4146", neutral: true, hue: -1 },
+    { name: "gray", rgb: [128, 132, 138], hex: "#80848a", neutral: true, hue: -1 },
+    { name: "light gray", rgb: [196, 198, 202], hex: "#c4c6ca", neutral: true, hue: -1 },
+    { name: "white", rgb: [244, 244, 242], hex: "#f4f4f2", neutral: true, hue: -1 },
+    { name: "ivory", rgb: [242, 236, 224], hex: "#f2ece0", neutral: true, hue: -1 },
+    { name: "cream", rgb: [232, 221, 200], hex: "#e8ddc8", neutral: true, hue: -1 },
+    { name: "stone", rgb: [204, 196, 184], hex: "#ccc4b8", neutral: true, hue: -1 },
+    { name: "beige", rgb: [212, 192, 162], hex: "#d4c0a2", neutral: true, hue: -1 },
+    { name: "tan", rgb: [188, 152, 114], hex: "#bc9872", neutral: true, hue: -1 },
+    { name: "camel", rgb: [176, 128, 76], hex: "#b0804c", neutral: true, hue: 32 },
+    { name: "brown", rgb: [108, 72, 50], hex: "#6c4832", neutral: true, hue: 24 },
+    { name: "navy", rgb: [30, 46, 78], hex: "#1e2e4e", neutral: true, hue: 220 },
+    { name: "denim", rgb: [68, 98, 136], hex: "#446288", neutral: true, hue: 214 },
+    { name: "blue", rgb: [46, 98, 178], hex: "#2e62b2", neutral: false, hue: 216 },
+    { name: "light blue", rgb: [138, 178, 218], hex: "#8ab2da", neutral: false, hue: 210 },
+    { name: "olive", rgb: [104, 112, 68], hex: "#687044", neutral: true, hue: 72 },
+    { name: "sage", rgb: [148, 168, 140], hex: "#94a88c", neutral: false, hue: 105 },
+    { name: "forest green", rgb: [44, 88, 60], hex: "#2c583c", neutral: false, hue: 142 },
+    { name: "khaki", rgb: [168, 156, 118], hex: "#a89c76", neutral: true, hue: 46 },
+    { name: "burgundy", rgb: [116, 36, 52], hex: "#742434", neutral: false, hue: 348 },
+    { name: "red", rgb: [184, 42, 46], hex: "#b82a2e", neutral: false, hue: 358 },
+    { name: "rust", rgb: [168, 78, 44], hex: "#a84e2c", neutral: false, hue: 16 },
+    { name: "pink", rgb: [212, 128, 152], hex: "#d48098", neutral: false, hue: 342 },
+    { name: "blush", rgb: [228, 188, 186], hex: "#e4bcba", neutral: false, hue: 4 },
+    { name: "yellow", rgb: [224, 186, 62], hex: "#e0ba3e", neutral: false, hue: 46 },
+    { name: "mustard", rgb: [188, 146, 44], hex: "#bc922c", neutral: false, hue: 42 },
+    { name: "purple", rgb: [106, 68, 136], hex: "#6a4488", neutral: false, hue: 274 },
+    { name: "lavender", rgb: [176, 158, 206], hex: "#b09ece", neutral: false, hue: 262 }
+  ];
+
+  function colorInfo(name) {
+    var n = String(name || "").toLowerCase().trim();
+    for (var i = 0; i < COLOR_TABLE.length; i++) {
+      if (COLOR_TABLE[i].name === n || n.indexOf(COLOR_TABLE[i].name) >= 0) return COLOR_TABLE[i];
+    }
+    if (/grey|silver|slate/.test(n)) return COLOR_TABLE[2];
+    if (/gold|ochre/.test(n)) return COLOR_TABLE[26];
+    if (/green|emerald|teal/.test(n)) return COLOR_TABLE[18];
+    if (/orange|coral|terracotta/.test(n)) return COLOR_TABLE[22];
+    if (/indigo|cobalt|sky/.test(n)) return COLOR_TABLE[14];
+    if (/maroon|wine|plum/.test(n)) return COLOR_TABLE[20];
+    if (/taupe|sand|oat|ecru/.test(n)) return COLOR_TABLE[7];
+    return { name: n || "neutral", rgb: [140, 140, 140], hex: "#8c8c8c", neutral: true, hue: -1 };
   }
 
-  function openaiFetch(path, options) {
-    var key = apiKey();
-    if (!key) return Promise.reject(new Error("Add your OpenAI API key in Settings, or load the demo."));
-    options = options || {};
-    options.headers = Object.assign({ Authorization: "Bearer " + key }, options.headers || {});
-    return fetch(OPENAI_BASE + path, options).then(function (res) {
-      return res.text().then(function (text) {
-        if (!res.ok) throw apiError(res, text);
-        try { return JSON.parse(text); } catch (e) { throw new Error("Unexpected response from OpenAI."); }
+  function nearestColor(r, g, b) {
+    var best = COLOR_TABLE[0], bestD = Infinity;
+    for (var i = 0; i < COLOR_TABLE.length; i++) {
+      var c = COLOR_TABLE[i].rgb;
+      var dr = r - c[0], dg = g - c[1], db = b - c[2];
+      var d = dr * dr * 0.30 + dg * dg * 0.59 + db * db * 0.11;
+      if (d < bestD) { bestD = d; best = COLOR_TABLE[i]; }
+    }
+    return best;
+  }
+
+  // Extract dominant named colors (+ hex) from an image Blob on-device via canvas
+  function extractColorsFromBlob(blob, maxColors) {
+    maxColors = maxColors || 3;
+    if (!blob) return Promise.resolve([]);
+    var url = URL.createObjectURL(blob);
+    return loadImage(url).then(function (img) {
+      URL.revokeObjectURL(url);
+      var S = 84;
+      var c = document.createElement("canvas");
+      c.width = S; c.height = S;
+      var ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, S, S);
+      var data = ctx.getImageData(0, 0, S, S).data;
+      // Estimate corner background color so plain-tile images ignore the background
+      var corners = [0, S - 1, (S - 1) * S, S * S - 1];
+      var bgR = 0, bgG = 0, bgB = 0, bgN = 0;
+      corners.forEach(function (idx) {
+        var o = idx * 4;
+        if (data[o + 3] > 200) { bgR += data[o]; bgG += data[o + 1]; bgB += data[o + 2]; bgN++; }
       });
-    }, function (e) {
-      if (e && e.name === "AbortError") throw e;
-      throw new Error("Couldn't reach OpenAI. Check your internet connection.");
-    });
-  }
-
-  // Pull the text out of a Responses API result.
-  function responseText(r) {
-    if (typeof r.output_text === "string" && r.output_text) return r.output_text;
-    var out = r.output || [];
-    for (var i = 0; i < out.length; i++) {
-      var content = out[i].content || [];
-      for (var j = 0; j < content.length; j++) {
-        if (content[j].type === "refusal") throw new Error("The AI declined this request: " + (content[j].refusal || ""));
-        if (content[j].type === "output_text" && content[j].text) return content[j].text;
+      if (bgN) { bgR /= bgN; bgG /= bgN; bgB /= bgN; }
+      var counts = {};
+      var pad = Math.floor(S * 0.14);
+      for (var y = pad; y < S - pad; y++) {
+        for (var x = pad; x < S - pad; x++) {
+          var o = (y * S + x) * 4;
+          if (data[o + 3] < 120) continue;
+          var r = data[o], g = data[o + 1], b = data[o + 2];
+          if (bgN) {
+            var dbg = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+            if (dbg < 28) continue;
+          }
+          var nc = nearestColor(r, g, b);
+          if (!counts[nc.name]) counts[nc.name] = { name: nc.name, hex: nc.hex, n: 0 };
+          counts[nc.name].n++;
+        }
       }
-    }
-    if (r.status === "incomplete") throw new Error("The AI response was cut off. Try again.");
-    throw new Error("The AI returned an empty response.");
-  }
-
-  function parseJSON(text) {
-    try { return JSON.parse(text); } catch (e) {
-      var m = String(text).match(/\{[\s\S]*\}/);
-      if (m) { try { return JSON.parse(m[0]); } catch (e2) { /* fallthrough */ } }
-      throw new Error("The AI response wasn't valid JSON. Try again.");
-    }
-  }
-
-  // Responses API with Structured Outputs (JSON schema).
-  // images: array of data URLs or https URLs.
-  function askJSON(opts) {
-    var content = [{ type: "input_text", text: opts.prompt }];
-    (opts.images || []).forEach(function (img) {
-      content.push({ type: "input_image", image_url: img.url, detail: img.detail || "low" });
+      var list = Object.keys(counts).map(function (k) { return counts[k]; }).sort(function (a, b) { return b.n - a.n; });
+      if (!list.length) return [{ name: "stone", hex: "#ccc4b8", n: 1 }];
+      return list.slice(0, maxColors);
+    }).catch(function () {
+      try { URL.revokeObjectURL(url); } catch (e) {}
+      return [{ name: "stone", hex: "#ccc4b8", n: 1 }];
     });
-    var body = {
-      model: state.settings.visionModel || DEFAULT_SETTINGS.visionModel,
-      input: [
-        { role: "system", content: opts.system || "You are a helpful fashion stylist and wardrobe assistant." },
-        { role: "user", content: content }
-      ],
-      text: { format: { type: "json_schema", name: opts.schemaName, strict: true, schema: opts.schema } }
-    };
-    var request = {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    };
-    if (opts.signal) request.signal = opts.signal;
-    return openaiFetch("/responses", request).then(function (r) { return parseJSON(responseText(r)); });
   }
 
-  // Image edit endpoint: renders the piece as a flat-lay product shot.
-  function ironFlatAPI(blob) {
-    return blobToDataURL(blob).then(function (dataUrl) {
-      var body = {
-        model: state.settings.imageModel || DEFAULT_SETTINGS.imageModel,
-        images: [{ image_url: dataUrl }],
-        prompt: "Turn this clothing photo into a clean e-commerce flat-lay product shot. Keep the exact same garment: same colors, pattern, fabric, cut, logos and details. Show the whole item laid flat and neatly arranged, ironed smooth with no wrinkles, front facing, centered, on a plain uniform very light grey (#f1efeb) background with soft even studio lighting. Remove the person, hanger, mannequin, props and any background clutter. Do not add text.",
-        size: "1024x1024",
-        background: /^gpt-image-2\.[56]-/.test(state.settings.imageModel || DEFAULT_SETTINGS.imageModel) ? "transparent" : "auto",
-        quality: state.settings.imageQuality || "medium",
-        output_format: "webp",
-        output_compression: 85,
-        n: 1
+  // ---------- Inline Blob Web Worker for Transformers.js (no extra worker.js file!) ----------
+  var MODEL_STATUS = { bg: "not loaded", clip: "not loaded" };
+  var progressFiles = {};
+
+  function showModelProgress(title, info) {
+    var el = $("#modelProgress");
+    if (!el) return;
+    if (!title) {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+      progressFiles = {};
+      return;
+    }
+    if (info && info.file) {
+      progressFiles[info.file] = { loaded: info.loaded || 0, total: info.total || 0, pct: info.progress || 0 };
+    }
+    var loaded = 0, total = 0, pct = 0, n = 0;
+    Object.keys(progressFiles).forEach(function (k) {
+      var f = progressFiles[k];
+      loaded += f.loaded;
+      total += f.total;
+      pct += f.pct;
+      n++;
+    });
+    var overall = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : (n ? Math.round(pct / n) : 0);
+    var meta = total > 0
+      ? (loaded / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB (" + overall + "%)"
+      : (overall > 0 ? overall + "%" : "Preparing…");
+    el.classList.remove("hidden");
+    el.innerHTML =
+      '<div class="model-progress-row"><span class="model-progress-title">' + esc(title) + '</span><span class="model-progress-meta">' + esc(meta) + '</span></div>' +
+      '<div class="model-progress-bar"><div class="model-progress-fill" style="width:' + Math.max(4, overall) + '%"></div></div>';
+  }
+
+  var WORKER_CODE = [
+    'let tf = null;',
+    'let bgModel = null, bgProcessor = null, bgModelId = "";',
+    'let clipPipe = null;',
+    '',
+    'async function loadTF() {',
+    '  if (tf) return tf;',
+    '  tf = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0");',
+    '  tf.env.allowLocalModels = false;',
+    '  tf.env.useBrowserCache = true;',
+    '  return tf;',
+    '}',
+    '',
+    'async function ensureBgModel(onProg) {',
+    '  if (bgModel && bgProcessor) return { model: bgModel, processor: bgProcessor, id: bgModelId };',
+    '  const { AutoModel, AutoProcessor } = await loadTF();',
+    '  const hasGpu = typeof navigator !== "undefined" && !!navigator.gpu;',
+    '  const attempts = [',
+    '    { id: "onnx-community/ormbg-ONNX", opts: { dtype: "q8", device: hasGpu ? "webgpu" : "wasm", progress_callback: onProg } },',
+    '    { id: "onnx-community/ormbg-ONNX", opts: { dtype: "q8", device: "wasm", progress_callback: onProg } },',
+    '    { id: "Xenova/modnet", opts: { dtype: "q8", device: "wasm", progress_callback: onProg } }',
+    '  ];',
+    '  let lastErr = null;',
+    '  for (const a of attempts) {',
+    '    try {',
+    '      const processor = await AutoProcessor.from_pretrained(a.id, { progress_callback: onProg });',
+    '      const model = await AutoModel.from_pretrained(a.id, a.opts);',
+    '      bgModel = model; bgProcessor = processor; bgModelId = a.id;',
+    '      return { model, processor, id: a.id };',
+    '    } catch (e) { lastErr = e; }',
+    '  }',
+    '  throw lastErr || new Error("Could not load on-device background removal model.");',
+    '}',
+    '',
+    'async function ensureClip(onProg) {',
+    '  if (clipPipe) return clipPipe;',
+    '  const { pipeline } = await loadTF();',
+    '  clipPipe = await pipeline("zero-shot-image-classification", "Xenova/clip-vit-base-patch32", { dtype: "q8", progress_callback: onProg });',
+    '  return clipPipe;',
+    '}',
+    '',
+    'async function runRemoveBg(blob, onProg) {',
+    '  const { RawImage } = await loadTF();',
+    '  const { model, processor, id } = await ensureBgModel(onProg);',
+    '  const image = await RawImage.fromBlob(blob);',
+    '  const { pixel_values } = await processor(image);',
+    '  const out = await model({ input: pixel_values }).catch(() => model({ pixel_values }));',
+    '  const tensor = out.output || out.alphas || out.logits || Object.values(out)[0];',
+    '  const dims = tensor.dims || [];',
+    '  const mh = dims[dims.length - 2] || image.height;',
+    '  const mw = dims[dims.length - 1] || image.width;',
+    '  const raw = tensor.data;',
+    '  const len = mw * mh;',
+    '  let maxV = 0; for (let i = 0; i < Math.min(len, raw.length); i++) if (raw[i] > maxV) maxV = raw[i];',
+    '  const scale = maxV <= 1.5 ? 255 : 1;',
+    '  const maskBytes = new Uint8ClampedArray(len);',
+    '  for (let i = 0; i < len; i++) { const v = raw[i] * scale; maskBytes[i] = v < 0 ? 0 : (v > 255 ? 255 : v); }',
+    '  return { mask: maskBytes, width: mw, height: mh, modelId: id };',
+    '}',
+    '',
+    'async function runClipClassify(blob, groups, wantEmbed, onProg) {',
+    '  const { RawImage } = await loadTF();',
+    '  const pipe = await ensureClip(onProg);',
+    '  const image = await RawImage.fromBlob(blob);',
+    '  const results = {};',
+    '  for (const key of Object.keys(groups)) {',
+    '    const labels = groups[key];',
+    '    const out = await pipe(image, labels);',
+    '    results[key] = out;',
+    '  }',
+    '  let embedding = null;',
+    '  if (wantEmbed && pipe.model && pipe.processor) {',
+    '    try {',
+    '      const inputs = await pipe.processor(image);',
+    '      const feats = await pipe.model.get_image_features({ pixel_values: inputs.pixel_values });',
+    '      const arr = Array.from(feats.data);',
+    '      let norm = 0; for (let i = 0; i < arr.length; i++) norm += arr[i] * arr[i];',
+    '      norm = Math.sqrt(norm) || 1;',
+    '      embedding = arr.map(v => Math.round((v / norm) * 1000) / 1000);',
+    '    } catch (e) { embedding = null; }',
+    '  }',
+    '  return { results, embedding };',
+    '}',
+    '',
+    'self.onmessage = async (e) => {',
+    '  const { id, task, payload } = e.data;',
+    '  const onProg = (info) => {',
+    '    if (info && (info.status === "progress" || info.status === "download" || info.status === "initiate")) {',
+    '      self.postMessage({ id, type: "progress", info });',
+    '    }',
+    '  };',
+    '  try {',
+    '    if (task === "removeBg") {',
+    '      const res = await runRemoveBg(payload.blob, onProg);',
+    '      self.postMessage({ id, type: "done", result: res }, [res.mask.buffer]);',
+    '    } else if (task === "clip") {',
+    '      const res = await runClipClassify(payload.blob, payload.groups, !!payload.wantEmbed, onProg);',
+    '      self.postMessage({ id, type: "done", result: res });',
+    '    } else if (task === "preload") {',
+    '      if (payload.bg) await ensureBgModel(onProg);',
+    '      if (payload.clip) await ensureClip(onProg);',
+    '      self.postMessage({ id, type: "done", result: { bg: bgModelId, clip: !!clipPipe } });',
+    '    }',
+    '  } catch (err) {',
+    '    self.postMessage({ id, type: "error", message: String(err && err.message || err) });',
+    '  }',
+    '};'
+  ].join("\n");
+
+  var workerInst = null;
+  var workerSeq = 0;
+  var workerPending = {};
+
+  function getWorker() {
+    if (workerInst) return workerInst;
+    var blob = new Blob([WORKER_CODE], { type: "text/javascript" });
+    var url = URL.createObjectURL(blob);
+    workerInst = new Worker(url, { type: "module" });
+    workerInst.onmessage = function (e) {
+      var msg = e.data || {};
+      var p = workerPending[msg.id];
+      if (!p) return;
+      if (msg.type === "progress") {
+        if (p.onProgress) p.onProgress(msg.info);
+      } else if (msg.type === "done") {
+        delete workerPending[msg.id];
+        p.resolve(msg.result);
+      } else if (msg.type === "error") {
+        delete workerPending[msg.id];
+        p.reject(new Error(msg.message || "On-device AI worker error"));
+      }
+    };
+    workerInst.onerror = function (err) {
+      Object.keys(workerPending).forEach(function (k) {
+        workerPending[k].reject(new Error(err.message || "Worker failed to start"));
+        delete workerPending[k];
+      });
+      workerInst = null;
+    };
+    return workerInst;
+  }
+
+  function callWorker(task, payload, progressTitle) {
+    return new Promise(function (resolve, reject) {
+      var w;
+      try { w = getWorker(); } catch (e) { reject(e); return; }
+      var id = ++workerSeq;
+      progressFiles = {};
+      workerPending[id] = {
+        resolve: function (r) { showModelProgress(""); resolve(r); },
+        reject: function (e) { showModelProgress(""); reject(e); },
+        onProgress: function (info) { if (progressTitle) showModelProgress(progressTitle, info); }
       };
-      return openaiFetch("/images/edits", {
+      w.postMessage({ id: id, task: task, payload: payload });
+    });
+  }
+
+  // Apply alpha mask, auto-crop non-transparent bounds, center on light-gray tile with soft shadow
+  function composeCutoutTile(origBlob, mask, mw, mh) {
+    var url = URL.createObjectURL(origBlob);
+    return loadImage(url).then(function (img) {
+      URL.revokeObjectURL(url);
+      var w = img.naturalWidth || mw;
+      var h = img.naturalHeight || mh;
+      var srcC = document.createElement("canvas");
+      srcC.width = w; srcC.height = h;
+      var sctx = srcC.getContext("2d", { willReadFrequently: true });
+      sctx.drawImage(img, 0, 0, w, h);
+      var imgData = sctx.getImageData(0, 0, w, h);
+      var d = imgData.data;
+      var minX = w, minY = h, maxX = 0, maxY = 0;
+      var totalPx = w * h;
+      var maskStride = Math.max(1, Math.round(mask.length / (mw * mh)));
+      for (var y = 0; y < h; y++) {
+        var my = Math.min(mh - 1, Math.floor((y * mh) / h));
+        for (var x = 0; x < w; x++) {
+          var mx = Math.min(mw - 1, Math.floor((x * mw) / w));
+          var a = mask[(my * mw + mx) * maskStride];
+          // Soft threshold to keep crisp garment edges without halo
+          var alpha = a < 18 ? 0 : (a > 235 ? 255 : a);
+          d[(y * w + x) * 4 + 3] = alpha;
+          if (alpha > 28) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      sctx.putImageData(imgData, 0, 0);
+      if (maxX <= minX || maxY <= minY) { minX = 0; minY = 0; maxX = w - 1; maxY = h - 1; }
+      var cw = maxX - minX + 1;
+      var ch = maxY - minY + 1;
+      var S = 1024;
+      var outC = document.createElement("canvas");
+      outC.width = S; outC.height = S;
+      var octx = outC.getContext("2d");
+      octx.fillStyle = "#f4f3f0";
+      octx.fillRect(0, 0, S, S);
+      var pad = S * 0.09;
+      var scale = Math.min((S - pad * 2) / cw, (S - pad * 2) / ch);
+      var dw = cw * scale, dh = ch * scale;
+      var dx = (S - dw) / 2, dy = (S - dh) / 2;
+      octx.save();
+      octx.shadowColor = "rgba(15, 15, 15, 0.14)";
+      octx.shadowBlur = 26;
+      octx.shadowOffsetX = 0;
+      octx.shadowOffsetY = 12;
+      octx.drawImage(srcC, minX, minY, cw, ch, dx, dy, dw, dh);
+      octx.restore();
+      return new Promise(function (resolve) {
+        outC.toBlob(function (b) { resolve(b || origBlob); }, "image/webp", 0.90);
+      });
+    });
+  }
+
+  // Plain light-gray tile fallback (used only if background removal model cannot run)
+  function cleanBackground(blob) {
+    var url = URL.createObjectURL(blob);
+    return loadImage(url).then(function (img) {
+      var S = 1024;
+      var c = document.createElement("canvas");
+      c.width = S; c.height = S;
+      var ctx = c.getContext("2d");
+      ctx.fillStyle = "#f4f3f0";
+      ctx.fillRect(0, 0, S, S);
+      var w = img.naturalWidth, h = img.naturalHeight;
+      var scale = Math.min((S * 0.84) / w, (S * 0.84) / h);
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,0.08)";
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 8;
+      ctx.drawImage(img, (S - w * scale) / 2, (S - h * scale) / 2, w * scale, h * scale);
+      ctx.restore();
+      URL.revokeObjectURL(url);
+      return new Promise(function (resolve) { c.toBlob(function (b) { resolve(b); }, "image/webp", 0.88); });
+    });
+  }
+
+  // ---------- Optional Free Google Gemini API (silent fallback on any error/limit) ----------
+  function geminiGenerateJSON(prompt, imageBlob) {
+    var key = geminiKey();
+    if (!key) return Promise.resolve(null);
+    var model = (state.settings.geminiModel || DEFAULT_SETTINGS.geminiModel || "gemini-3.6-flash").trim();
+    var parts = [{ text: prompt }];
+    var prep = imageBlob
+      ? compressImage(imageBlob, 768, 0.82).then(blobToDataURL).then(function (dataUrl) {
+          var m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+          if (m) parts.push({ inline_data: { mime_type: m[1], data: m[2] } });
+        })
+      : Promise.resolve();
+    return prep.then(function () {
+      var url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(key);
+      return fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: parts }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.5 }
+        })
       });
-    }).then(function (r) {
-      var b64 = r && r.data && r.data[0] && r.data[0].b64_json;
-      if (!b64) throw new Error("The image model didn't return an image.");
-      return dataURLToBlob("data:image/webp;base64," + b64);
+    }).then(function (res) {
+      if (!res.ok) return null;
+      return res.json();
+    }).then(function (body) {
+      var txt = body && body.candidates && body.candidates[0] && body.candidates[0].content && body.candidates[0].content.parts && body.candidates[0].content.parts[0] && body.candidates[0].content.parts[0].text;
+      if (!txt) return null;
+      var clean = txt.trim().replace(/^\`\`\`(?:json)?\s*/i, "").replace(/\s*\`\`\`$/, "");
+      try { return JSON.parse(clean); } catch (e) {
+        var a = clean.indexOf("{"), b = clean.lastIndexOf("}");
+        if (a >= 0 && b > a) { try { return JSON.parse(clean.slice(a, b + 1)); } catch (e2) { return null; } }
+        return null;
+      }
+    }).catch(function () { return null; });
+  }
+
+  function testGeminiKey(keyOverride, modelOverride) {
+    var key = (keyOverride || geminiKey()).trim();
+    if (!key) return Promise.reject(new Error("Paste a Gemini API key first."));
+    var model = (modelOverride || state.settings.geminiModel || "gemini-3.6-flash").trim();
+    var url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(key);
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Reply with OK" }] }] })
+    }).then(function (res) {
+      if (!res.ok) return res.text().then(function (t) { throw new Error("Gemini returned HTTP " + res.status + (res.status === 429 ? " (rate limit reached)" : "")); });
+      return { ok: true, model: model };
     });
   }
 
-  function testKey() {
-    return openaiFetch("/models", { method: "GET" }).then(function (r) {
-      var ids = (r.data || []).map(function (m) { return m.id; });
-      return {
-        vision: ids.indexOf(state.settings.visionModel) >= 0,
-        image: ids.indexOf(state.settings.imageModel) >= 0,
-        count: ids.length
-      };
-    });
-  }
-
-  // ---------- Schemas ----------
-  function strEnum(list) { return { type: "string", enum: list }; }
-  var CAT_IDS = CATEGORIES.map(function (c) { return c.id; });
-  var TAG_SCHEMA = {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      name: { type: "string", description: "Short descriptive name, e.g. 'Navy wool blazer'" },
-      category: strEnum(CAT_IDS),
-      subcategory: { type: "string" },
-      colors: { type: "array", items: { type: "string" } },
-      pattern: { type: "string" },
-      material: { type: "string" },
-      formality: strEnum(FORMALITY),
-      seasons: { type: "array", items: strEnum(SEASONS) },
-      warmth: { type: "integer", description: "1 = very light/cool, 5 = very warm" }
-    },
-    required: ["name", "category", "subcategory", "colors", "pattern", "material", "formality", "seasons", "warmth"]
-  };
-  var PROFILE_SCHEMA = {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      summary: { type: "string" },
-      palette: { type: "array", items: { type: "object", additionalProperties: false, properties: { name: { type: "string" }, hex: { type: "string" } }, required: ["name", "hex"] } },
-      silhouettes: { type: "array", items: { type: "string" } },
-      vibes: { type: "array", items: { type: "string" } },
-      avoid: { type: "array", items: { type: "string" } }
-    },
-    required: ["summary", "palette", "silhouettes", "vibes", "avoid"]
-  };
-  var OUTFIT_SCHEMA = {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      title: { type: "string" },
-      item_ids: { type: "array", items: { type: "string" } },
-      why: { type: "string" },
-      how: { type: "string" },
-      tips: { type: "array", items: { type: "string" } }
-    },
-    required: ["title", "item_ids", "why", "how", "tips"]
-  };
-  var GAPS_SCHEMA = {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      headline: { type: "string", description: "Short headline insight, e.g. Stop buying t-shirts" },
-      summary: { type: "string" },
-      overrepresented: { type: "array", items: { type: "object", additionalProperties: false, properties: { item: { type: "string" }, note: { type: "string" } }, required: ["item", "note"] } },
-      missing: { type: "array", items: { type: "object", additionalProperties: false, properties: { item: { type: "string" }, note: { type: "string" } }, required: ["item", "note"] } },
-      advice: { type: "array", items: { type: "object", additionalProperties: false, properties: { action: strEnum(["buy", "stop", "keep"]), text: { type: "string" } }, required: ["action", "text"] } }
-    },
-    required: ["headline", "summary", "overrepresented", "missing", "advice"]
-  };
-
+  // ---------- Tag normalization & CLIP Zero-Shot Mapping ----------
   function normalizeTags(t) {
     t = t || {};
     var cat = String(t.category || "other").toLowerCase();
@@ -629,281 +886,706 @@
       name: String(t.name || "Untitled piece").slice(0, 80),
       category: cat,
       subcategory: String(t.subcategory || "").slice(0, 60),
-      colors: (Array.isArray(t.colors) ? t.colors : []).map(String).slice(0, 5),
+      colors: (Array.isArray(t.colors) ? t.colors : []).map(String).filter(Boolean).slice(0, 5),
       pattern: String(t.pattern || "solid").toLowerCase().slice(0, 40),
       material: String(t.material || "").slice(0, 60),
       formality: form,
       seasons: seasons.length ? seasons : SEASONS.slice(),
-      warmth: warmth
+      warmth: warmth,
+      vibe: String(t.vibe || "").slice(0, 40),
+      embedding: Array.isArray(t.embedding) ? t.embedding : undefined
     };
   }
 
-  // ---------- AI actions (real or demo) ----------
-  function aiTag(item) {
-    if (useMockAI()) {
-      return delay(700).then(function () {
-        return normalizeTags({ name: item.name || "New piece", category: "other", subcategory: "", colors: [], pattern: "solid", material: "", formality: "casual", seasons: SEASONS, warmth: 2 });
-      });
-    }
-    return blobToDataURL(item.flat && item.preferFlat !== false ? item.flat : item.original).then(function (url) {
-      return askJSON({
-        schemaName: "clothing_tags",
-        schema: TAG_SCHEMA,
-        system: "You catalog clothing for a personal digital closet. Describe only the main clothing item or accessory in the photo.",
-        prompt: "Tag this clothing piece. Give a short name, its category (top, bottom, dress, outerwear, shoes, bag, accessory, jewelry, other), a subcategory (e.g. t-shirt, jeans, sneakers), main colors, pattern, material if visible, formality, the seasons it suits, and warmth from 1 (very light) to 5 (very warm).",
-        images: [{ url: url, detail: "low" }]
-      });
-    }).then(normalizeTags);
-  }
+  var CLIP_GARMENT_MAP = [
+    { label: "a t-shirt or tee", category: "top", sub: "t-shirt", warmth: 1 },
+    { label: "a button-up dress shirt or oxford shirt", category: "top", sub: "button-up shirt", warmth: 2 },
+    { label: "a knit sweater or pullover", category: "top", sub: "sweater", warmth: 4 },
+    { label: "a hoodie or sweatshirt", category: "top", sub: "hoodie", warmth: 3 },
+    { label: "a blouse or tank top", category: "top", sub: "blouse", warmth: 1 },
+    { label: "a polo shirt", category: "top", sub: "polo", warmth: 2 },
+    { label: "a pair of denim jeans", category: "bottom", sub: "jeans", warmth: 3 },
+    { label: "a pair of tailored trousers or dress pants", category: "bottom", sub: "trousers", warmth: 3 },
+    { label: "a pair of shorts", category: "bottom", sub: "shorts", warmth: 1 },
+    { label: "a skirt", category: "bottom", sub: "skirt", warmth: 2 },
+    { label: "a pair of sweatpants or joggers", category: "bottom", sub: "joggers", warmth: 3 },
+    { label: "a dress or sundress", category: "dress", sub: "dress", warmth: 2 },
+    { label: "a blazer or suit jacket", category: "outerwear", sub: "blazer", warmth: 3 },
+    { label: "a denim jacket or casual jacket", category: "outerwear", sub: "jacket", warmth: 3 },
+    { label: "a winter coat or trench coat", category: "outerwear", sub: "coat", warmth: 5 },
+    { label: "a cardigan", category: "outerwear", sub: "cardigan", warmth: 3 },
+    { label: "a pair of sneakers or trainers", category: "shoes", sub: "sneakers", warmth: 2 },
+    { label: "a pair of loafers or dress shoes", category: "shoes", sub: "loafers", warmth: 2 },
+    { label: "a pair of boots", category: "shoes", sub: "boots", warmth: 4 },
+    { label: "a pair of sandals or slides", category: "shoes", sub: "sandals", warmth: 1 },
+    { label: "a pair of heels or pumps", category: "shoes", sub: "heels", warmth: 1 },
+    { label: "a tote bag or handbag", category: "bag", sub: "tote bag", warmth: 1 },
+    { label: "a crossbody bag or backpack", category: "bag", sub: "crossbody bag", warmth: 1 },
+    { label: "a leather belt", category: "accessory", sub: "belt", warmth: 1 },
+    { label: "sunglasses", category: "accessory", sub: "sunglasses", warmth: 1 },
+    { label: "a baseball cap or hat", category: "accessory", sub: "hat", warmth: 2 },
+    { label: "a scarf", category: "accessory", sub: "scarf", warmth: 4 },
+    { label: "a wristwatch or jewelry necklace", category: "jewelry", sub: "watch", warmth: 1 }
+  ];
+
+  var CLIP_GROUPS = {
+    garment: CLIP_GARMENT_MAP.map(function (g) { return g.label; }),
+    formality: [
+      "very casual athletic or loungewear clothing",
+      "casual everyday clothing",
+      "smart casual elevated clothing",
+      "business professional office clothing",
+      "formal evening dressy clothing"
+    ],
+    season: [
+      "lightweight spring clothing",
+      "hot weather summer clothing",
+      "layered autumn fall clothing",
+      "heavy warm winter clothing"
+    ],
+    pattern: [
+      "solid plain color fabric",
+      "striped pattern fabric",
+      "checked or plaid pattern fabric",
+      "floral or botanical print fabric",
+      "graphic logo or printed fabric"
+    ],
+    vibe: [
+      "minimalist clean modern style",
+      "classic timeless tailored style",
+      "relaxed streetwear style",
+      "cozy casual comfort style",
+      "sporty athleisure style",
+      "edgy dark structured style"
+    ]
+  };
 
   function aiIron(item) {
-    if (useMockAI()) {
-      // Demo: reuse the sample flat render, or make a clean copy on a plain background.
-      return delay(1200).then(function () {
-        if (item.demo && item.flat) return item.flat;
-        return cleanBackground(item.original);
-      });
+    // Demo items keep their crisp flat vector render unless re-cut on a real photo
+    if (item.demo && item.flat && item.original && item.original.type === "image/svg+xml") {
+      return delay(350).then(function () { return item.flat; });
     }
-    return ironFlatAPI(item.original);
-  }
-
-  // Demo-only fallback for user photos: place the photo on a plain light background (not a real AI render).
-  function cleanBackground(blob) {
-    var url = URL.createObjectURL(blob);
-    return loadImage(url).then(function (img) {
-      var S = 1024;
-      var c = document.createElement("canvas");
-      c.width = S; c.height = S;
-      var ctx = c.getContext("2d");
-      ctx.fillStyle = "#f1efeb";
-      ctx.fillRect(0, 0, S, S);
-      var w = img.naturalWidth, h = img.naturalHeight;
-      var scale = Math.min((S * 0.86) / w, (S * 0.86) / h);
-      ctx.drawImage(img, (S - w * scale) / 2, (S - h * scale) / 2, w * scale, h * scale);
-      URL.revokeObjectURL(url);
-      return new Promise(function (resolve) { c.toBlob(function (b) { resolve(b); }, "image/webp", 0.88); });
+    var src = item.original || item.flat;
+    if (!src) return Promise.reject(new Error("No original photo found."));
+    return compressImage(src, 1280, 0.92).then(function (resized) {
+      return callWorker("removeBg", { blob: resized }, "Downloading background removal model (one-time ~42 MB)")
+        .then(function (res) {
+          MODEL_STATUS.bg = res.modelId || "loaded";
+          return composeCutoutTile(resized, res.mask, res.width, res.height);
+        })
+        .catch(function (err) {
+          // Graceful fallback to clean tile if WebGPU/WASM fails
+          toast("On-device cutout fallback used: " + (err && err.message ? err.message.slice(0, 60) : "model unavailable"));
+          return cleanBackground(resized);
+        });
     });
   }
 
+  function aiTag(item) {
+    var blob = (item.flat && item.preferFlat !== false) ? item.flat : item.original;
+    return extractColorsFromBlob(blob, 3).then(function (domColors) {
+      var colorNames = domColors.map(function (c) { return c.name; });
+      // For SVG demo items, preserve their existing rich tags without forcing a 146 MB download
+      if (item.demo && blob && blob.type === "image/svg+xml") {
+        return delay(200).then(function () {
+          return normalizeTags({
+            name: item.name, category: item.category, subcategory: item.subcategory,
+            colors: item.colors && item.colors.length ? item.colors : colorNames,
+            pattern: item.pattern, material: item.material, formality: item.formality,
+            seasons: item.seasons, warmth: item.warmth, vibe: item.vibe || "minimalist"
+          });
+        });
+      }
+      // Try optional Gemini vision tagging first if user saved a key, with silent fallback to CLIP
+      var gemTry = hasGeminiKey()
+        ? geminiGenerateJSON(
+            'Tag this single clothing item as JSON with keys: name (short 2-4 words), category (one of: top, bottom, dress, outerwear, shoes, bag, accessory, jewelry, other), subcategory, colors (array of 1-3 color names), pattern (one of: solid, striped, checked, plaid, floral, graphic, printed, polka dot, animal, colorblock), material, formality (one of: very casual, casual, smart casual, business, formal), seasons (array of spring/summer/fall/winter), warmth (integer 1-5), vibe (1 word).',
+            blob
+          )
+        : Promise.resolve(null);
+
+      return gemTry.then(function (gemRes) {
+        if (gemRes && gemRes.category && gemRes.name) {
+          if (!Array.isArray(gemRes.colors) || !gemRes.colors.length) gemRes.colors = colorNames;
+          return normalizeTags(gemRes);
+        }
+        // On-device CLIP zero-shot classification
+        return callWorker("clip", { blob: blob, groups: CLIP_GROUPS, wantEmbed: true }, "Downloading CLIP tagging model (one-time ~146 MB)")
+          .then(function (out) {
+            MODEL_STATUS.clip = "Xenova/clip-vit-base-patch32";
+            var gTop = (out.results.garment && out.results.garment[0]) ? out.results.garment[0].label : CLIP_GARMENT_MAP[0].label;
+            var gInfo = CLIP_GARMENT_MAP.filter(function (x) { return x.label === gTop; })[0] || CLIP_GARMENT_MAP[0];
+            var fTop = (out.results.formality && out.results.formality[0]) ? out.results.formality[0].label : "";
+            var fIdx = CLIP_GROUPS.formality.indexOf(fTop);
+            var form = FORMALITY[fIdx >= 0 ? fIdx : 1];
+            var pTop = (out.results.pattern && out.results.pattern[0]) ? out.results.pattern[0].label : "";
+            var pMap = ["solid", "striped", "checked", "floral", "graphic"];
+            var pat = pMap[Math.max(0, CLIP_GROUPS.pattern.indexOf(pTop))] || "solid";
+            var sArr = (out.results.season || []).filter(function (x) { return x.score > 0.2; }).map(function (x) {
+              var idx = CLIP_GROUPS.season.indexOf(x.label);
+              return SEASONS[idx] || "spring";
+            });
+            if (!sArr.length) sArr = ["spring", "fall"];
+            var vTop = (out.results.vibe && out.results.vibe[0]) ? out.results.vibe[0].label.split(" ")[0] : "minimalist";
+            var mainColor = colorNames[0] || "";
+            var autoName = cap((mainColor ? mainColor + " " : "") + gInfo.sub);
+            return normalizeTags({
+              name: autoName,
+              category: gInfo.category,
+              subcategory: gInfo.sub,
+              colors: colorNames,
+              pattern: pat,
+              material: "",
+              formality: form,
+              seasons: sArr,
+              warmth: gInfo.warmth,
+              vibe: vTop,
+              embedding: out.embedding || undefined
+            });
+          })
+          .catch(function () {
+            // Instant color-only fallback if offline before CLIP is cached
+            var fallbackName = (colorNames[0] ? cap(colorNames[0]) + " " : "") + (item.subcategory || "piece");
+            return normalizeTags({
+              name: item.name && item.name !== "Untitled piece" ? item.name : fallbackName,
+              category: item.category || "other",
+              subcategory: item.subcategory || "",
+              colors: colorNames,
+              pattern: "solid",
+              material: "",
+              formality: "casual",
+              seasons: SEASONS.slice(),
+              warmth: 2,
+              vibe: "minimalist"
+            });
+          });
+      });
+    });
+  }
+
+  // ---------- On-Device Inspo Style Profile ----------
   function aiProfile() {
-    if (useMockAI()) return delay(1100).then(function () { return Object.assign({}, DEMO_PROFILE); });
     var imgs = state.inspo.filter(function (i) { return i.image; }).slice(0, 12);
     if (!imgs.length) return Promise.reject(new Error("Add at least one inspiration image first."));
-    return Promise.all(imgs.map(function (i) { return blobToDataURL(i.image); })).then(function (urls) {
-      return askJSON({
-        schemaName: "style_profile",
-        schema: PROFILE_SCHEMA,
-        system: "You are a personal stylist analyzing a client's inspiration images.",
-        prompt: "These are outfit looks the user likes. Extract their style profile: a 1–2 sentence summary, a color palette (4–6 colors with names and hex codes), the silhouettes and fits they gravitate to, vibe keywords, and things they seem to avoid.",
-        images: urls.map(function (u) { return { url: u, detail: "low" }; })
+    return Promise.all(imgs.map(function (pin) { return extractColorsFromBlob(pin.image, 3); })).then(function (allLists) {
+      var tally = {};
+      allLists.forEach(function (list) {
+        list.forEach(function (c) {
+          if (!tally[c.name]) tally[c.name] = { name: cap(c.name), hex: c.hex, score: 0 };
+          tally[c.name].score += c.n;
+        });
       });
-    });
-  }
+      var palette = Object.keys(tally).map(function (k) { return tally[k]; })
+        .sort(function (a, b) { return b.score - a.score; })
+        .slice(0, 5)
+        .map(function (x) { return { name: x.name, hex: x.hex }; });
+      if (!palette.length) palette = [{ name: "Black", hex: "#1c1c1e" }, { name: "Cream", hex: "#e8ddc8" }, { name: "Navy", hex: "#1e2e4e" }];
 
-  function catalogForAI() {
-    return state.items.map(function (it) {
-      return {
-        id: it.id, name: it.name, category: it.category, subcategory: it.subcategory || "",
-        colors: it.colors || [], pattern: it.pattern || "", material: it.material || "",
-        formality: it.formality || "", seasons: it.seasons || [], warmth: it.warmth || 2
+      // Derive vibe & silhouettes from notes + palette (plus CLIP if already loaded or non-SVG pins)
+      var notesText = imgs.map(function (p) { return (p.note || "").toLowerCase(); }).join(" ");
+      var neutralCount = palette.filter(function (p) { return colorInfo(p.name).neutral; }).length;
+      var vibes = [];
+      if (neutralCount >= 3) vibes.push("minimalist", "tonal");
+      if (/dinner|tailored|blazer|coat|smart|work/.test(notesText)) vibes.push("tailored", "polished");
+      if (/casual|weekend|coffee|errand|relaxed|denim/.test(notesText)) vibes.push("relaxed", "effortless");
+      if (/street|sneaker|oversized/.test(notesText)) vibes.push("streetwear");
+      if (!vibes.length) vibes.push("minimalist", "classic", "relaxed");
+      vibes = vibes.filter(function (v, i, a) { return a.indexOf(v) === i; }).slice(0, 5);
+
+      var silhouettes = neutralCount >= 3
+        ? ["Clean straight-leg lines", "Relaxed tops with structured layers", "Low-profile footwear"]
+        : ["Balanced proportions", "Statement color anchors", "Easy layered silhouettes"];
+      var avoid = neutralCount >= 4 ? ["Loud clashing prints", "Neon accents"] : ["Over-accessorizing", "Competing bold patterns"];
+      var topNames = palette.slice(0, 3).map(function (p) { return p.name.toLowerCase(); }).join(", ");
+      var localProf = {
+        summary: "Your inspiration board leans " + vibes.slice(0, 2).join(" and ") + ", anchored around " + topNames + " with clean, wearable proportions.",
+        palette: palette,
+        silhouettes: silhouettes,
+        vibes: vibes,
+        avoid: avoid
       };
-    });
-  }
-  function profileForAI() {
-    if (!state.profile) return "No inspiration profile yet.";
-    var p = state.profile;
-    return JSON.stringify({ summary: p.summary, palette: p.palette, silhouettes: p.silhouettes, vibes: p.vibes, avoid: p.avoid });
-  }
 
-  function aiStyle(req, avoidIds) {
-    if (useMockAI()) {
-      return delay(1200).then(function () {
-        if (req.signal && req.signal.aborted) { var e = new Error("Cancelled"); e.name = "AbortError"; throw e; }
-        var r = mockStyle(Object.assign({}, req, { occasion: req.baseOccasion || req.occasion }), avoidIds);
-        if (req.anchor) r.item_ids = enforceAnchor(r.item_ids, req.anchor);
-        if (req.weather === "Hot") {
-          var keep = r.item_ids.filter(function (id) { var it = itemById(id); return id === req.anchor || !it || it.category !== "outerwear"; });
-          r.item_ids = keep;
-        }
-        if (req.pin) {
-          r.title = "Rebuilt: " + (req.pin.note || "inspiration look");
-          r.why = "This rebuilds " + (req.pin.note ? "“" + req.pin.note + "”" : "your saved look") + " from pieces you already own, keeping a similar palette and silhouette.";
-        } else if (req.anchor && itemById(req.anchor)) {
-          r.why += " It's built around your " + capLower(itemById(req.anchor).name) + ".";
-        }
-        if (!req.useInspo) r.why = r.why.replace(", matching your inspiration board's clean, neutral style.", ".");
-        r.how = r.tips.join(" ");
-        return r;
+      // Optional: if CLIP is already loaded (or real photos exist), refine vibes & store pin embeddings for cosine matching
+      var realPins = imgs.filter(function (p) { return p.image && p.image.type !== "image/svg+xml" && !p.embedding; }).slice(0, 4);
+      var clipStep = (realPins.length && MODEL_STATUS.clip !== "not loaded")
+        ? Promise.all(realPins.map(function (pin) {
+            return callWorker("clip", { blob: pin.image, groups: { vibe: CLIP_GROUPS.vibe }, wantEmbed: true }, "Analyzing inspiration pins with CLIP")
+              .then(function (out) {
+                if (out.embedding) { pin.embedding = out.embedding; dbPut("inspo", pin); }
+                return out.results && out.results.vibe && out.results.vibe[0] ? out.results.vibe[0].label.split(" ")[0] : null;
+              }).catch(function () { return null; });
+          })).then(function (clipVibes) {
+            clipVibes.filter(Boolean).forEach(function (v) { if (localProf.vibes.indexOf(v) < 0) localProf.vibes.unshift(v); });
+            localProf.vibes = localProf.vibes.slice(0, 5);
+            return localProf;
+          })
+        : Promise.resolve(localProf);
+
+      return clipStep.then(function (prof) {
+        if (!hasGeminiKey()) return prof;
+        return geminiGenerateJSON(
+          'Refine this personal style profile summary into 1-2 crisp stylist sentences. Return JSON {"summary": "..."}. Input: ' + JSON.stringify(prof)
+        ).then(function (g) {
+          if (g && g.summary) prof.summary = String(g.summary);
+          return prof;
+        });
       });
-    }
-    var prompt = [
-      "Build ONE complete outfit for the user using ONLY items from their closet list below. Refer to items only by their exact id.",
-      "Occasion: " + req.occasion,
-      req.weather ? "Weather: " + req.weather : "",
-      req.vibe ? "Desired vibe: " + req.vibe : "",
-      req.anchor ? "You MUST include this anchor item id: " + req.anchor + ". Build the rest of the outfit around it." : "",
-      req.pin ? "Recreate the attached inspiration image as closely as possible using only the user's closet." : "",
-      "Rules: include either one top + one bottom, or a dress. Always include shoes if the closet has any. Add outerwear when the weather is cool/cold/rainy or the occasion calls for it. Add accessories, bags or jewelry that finish the look. Match the user's inspiration style profile when possible.",
-      avoidIds && avoidIds.length ? "Make it clearly different from these previous outfits (avoid reusing the same combination): " + JSON.stringify(avoidIds) : "",
-      req.useInspo !== false ? "Inspiration style profile: " + profileForAI() : "Do not use the user's inspiration board.",
-      "Closet (JSON): " + JSON.stringify(catalogForAI()),
-      "Return a short title, the item_ids, a short paragraph 'why' explaining why it works, a short paragraph 'how' explaining how to wear it, and up to 2 short styling tips."
-    ].filter(Boolean).join("\n");
-    var images;
-    if (req.pin && req.pin.image) images = blobToDataURL(req.pin.image).then(function (u) { return [{ url: u, detail: "low" }]; });
-    else if (req.useInspo !== false && !state.profile && state.inspo.some(function (i) { return i.image; })) {
-      images = Promise.all(state.inspo.filter(function (i) { return i.image; }).slice(0, 4).map(function (i) {
-        return blobToDataURL(i.image).then(function (u) { return { url: u, detail: "low" }; });
-      }));
-      prompt += "\nThe attached images are from the user's inspiration board. Match their style.";
-    } else images = Promise.resolve([]);
-    return images.then(function (imgs) {
-      return askJSON({ schemaName: "outfit", schema: OUTFIT_SCHEMA, system: "You are an expert personal stylist. You only use clothes the user owns.", prompt: prompt, images: imgs, signal: req.signal });
     });
   }
 
-  function aiGaps() {
-    if (useMockAI()) return delay(1200).then(function () { return mockGaps(); });
-    var prompt = [
-      "Analyze this wardrobe. Identify what is over-represented, what is missing, and give 3–5 specific recommendations to buy, stop buying, or keep, tied to the user's inspiration style profile and the occasions they dress for.",
-      "Inspiration style profile: " + profileForAI(),
-      "Closet (JSON): " + JSON.stringify(catalogForAI()),
-      "Outfit combinations possible: " + outfitCount(state.items).total
-    ].join("\n");
-    return askJSON({ schemaName: "wardrobe_gaps", schema: GAPS_SCHEMA, system: "You are a wardrobe consultant who gives honest, specific advice.", prompt: prompt });
-  }
-
+  // ---------- Strong Local Stylist Engine ----------
   function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function byCat(cat) { return state.items.filter(function (i) { return i.category === cat; }); }
 
-  // Validate an AI outfit: keep only IDs that exist, no duplicates.
   function validateOutfit(res) {
-    var ids = Array.isArray(res && res.item_ids) ? res.item_ids : [];
-    var seen = {};
-    var valid = [], invalid = [];
+    var ids = Array.isArray(res && res.itemIds) ? res.itemIds : [];
+    var seen = {}, valid = [], invalid = [];
     ids.forEach(function (id) {
-      id = String(id);
-      if (seen[id]) return;
-      seen[id] = true;
+      if (seen[id]) return; seen[id] = true;
       if (itemById(id)) valid.push(id); else invalid.push(id);
     });
     return { valid: valid, invalid: invalid };
   }
 
-  // ---------- Demo styling logic ----------
-  var OCCASION_FORMALITY = {
-    "Everyday": ["casual", "smart casual", "very casual"], "Errands": ["casual", "very casual"], "Gym": ["very casual", "casual"],
-    "Brunch": ["casual", "smart casual"], "Travel": ["casual", "smart casual"], "Beach": ["very casual", "casual"],
-    "Work": ["business", "smart casual"], "Dinner": ["smart casual", "business"], "Date night": ["smart casual", "formal", "business"],
-    "Night out": ["smart casual", "formal"], "Party": ["smart casual", "formal"], "Wedding guest": ["formal", "business", "smart casual"]
-  };
-  function formalityScore(item, occasion) {
-    var prefs = OCCASION_FORMALITY[occasion] || ["casual", "smart casual"];
-    var idx = prefs.indexOf(item.formality);
-    return idx < 0 ? 0 : (prefs.length - idx);
+  function targetFormality(occasion, vibe) {
+    var o = String(occasion || "Everyday") + " " + String(vibe || "");
+    if (/Workout|Gym|Run/i.test(o)) return 0;
+    if (/Errands|Flight|Travel|Beach|Weekend|Casual|Coffee/i.test(o)) return 1;
+    if (/Everyday|Brunch/i.test(o)) return 1.5;
+    if (/Date|Dinner|Smart|Night out|Party|Rooftop/i.test(o)) return 2.5;
+    if (/Work|Office|Meeting|Presentation/i.test(o)) return 3;
+    if (/Wedding|Formal|Gala|Black tie/i.test(o)) return 4;
+    return 1.5;
   }
+
   function weatherSeason(w) {
-    if (/Hot|Warm/.test(w)) return "summer";
-    if (/Cold/.test(w)) return "winter";
-    if (/Cool/.test(w)) return "fall";
-    return "";
+    if (w === "Hot") return "summer";
+    if (w === "Cool") return "winter";
+    if (w === "Rainy") return "fall";
+    return "spring";
   }
-  function pickBest(list, occasion, season, skip) {
-    var scored = list.map(function (it) {
-      var s = formalityScore(it, occasion) * 2 + (season && (it.seasons || []).indexOf(season) >= 0 ? 1 : 0) + Math.random() * 1.5;
-      if (skip && skip.indexOf(it.id) >= 0) s -= 3;
-      return { it: it, s: s };
-    }).sort(function (a, b) { return b.s - a.s; });
-    return scored.length ? scored[0].it : null;
-  }
-  function byCat(cat) { return state.items.filter(function (i) { return i.category === cat; }); }
 
-  function mockStyle(req, avoid) {
-    avoid = avoid || [];
-    var previous = avoid.filter(Array.isArray);
-    avoid = [].concat.apply([], avoid);
-    var occ = req.occasion;
-    var season = weatherSeason(req.weather || "");
-    var ids = [];
-    var dresses = byCat("dress");
-    var useDress = dresses.length && /Wedding|Night out|Party|Date/.test(occ) && (avoid.length % 2 === 1 || !byCat("top").length);
-    if (useDress) {
-      ids.push(pickBest(dresses, occ, season, avoid).id);
+  function recentlyWornSet() {
+    var cutoff = addDays(dateStr(new Date()), -4);
+    var map = {};
+    state.outfits.forEach(function (o) {
+      var ws = wornDates(o);
+      for (var i = 0; i < ws.length; i++) {
+        if (ws[i] >= cutoff) {
+          (o.itemIds || []).forEach(function (id) { map[id] = (map[id] || 0) + 1; });
+        }
+      }
+    });
+    return map;
+  }
+
+  function cosineSim(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || !a.length) return 0;
+    var dot = 0;
+    for (var i = 0; i < a.length; i++) dot += a[i] * b[i];
+    return dot;
+  }
+
+  function colorHarmonyScore(items) {
+    var colors = [];
+    items.forEach(function (it) {
+      var c = (it.colors && it.colors[0]) ? colorInfo(it.colors[0]) : null;
+      if (c) colors.push(c);
+    });
+    if (colors.length < 2) return 4;
+    var accents = colors.filter(function (c) { return !c.neutral && c.hue >= 0; });
+    var neutrals = colors.filter(function (c) { return c.neutral; });
+    var score = 0;
+    // Neutrals anchor an outfit well
+    if (neutrals.length >= 1) score += 4;
+    if (accents.length === 0) {
+      // Monochrome / tonal neutral look
+      score += 5;
+    } else if (accents.length === 1) {
+      // One clean accent against neutrals
+      score += 6;
+    } else if (accents.length === 2) {
+      var diff = Math.abs(accents[0].hue - accents[1].hue);
+      if (diff > 180) diff = 360 - diff;
+      if (diff <= 45) score += 5;        // Analogous / tonal
+      else if (diff >= 145 && diff <= 215) score += 4; // Complementary
+      else score -= 3;                   // Clashing mid-wheel
     } else {
-      var top = pickBest(byCat("top"), occ, season, avoid);
-      var bottom = pickBest(byCat("bottom"), occ, season, avoid);
-      if (top) ids.push(top.id);
-      if (bottom) ids.push(bottom.id);
-      if (!top && !bottom && dresses.length) ids.push(dresses[0].id);
+      score -= 6; // Too many competing accent hues
     }
-    var cold = /Cool|Cold|Rainy/.test(req.weather || "") || /Work|Dinner|Wedding/.test(occ);
-    if (req.weather === "Hot") cold = false;
-    var outer = byCat("outerwear");
-    if (outer.length && cold) {
-      var o = /Work|Dinner|Wedding/.test(occ) ? (outer.filter(function (x) { return /blazer/i.test(x.subcategory || x.name); })[0] || pickBest(outer, occ, season, avoid)) : pickBest(outer, occ, season, avoid);
-      if (o) ids.push(o.id);
-    }
-    var shoes = byCat("shoes");
-    if (shoes.length) {
-      var sh = /Gym|Workout/.test(occ) ? shoes[0] : pickBest(shoes.filter(function (s) { return !(/sneaker/i.test(s.name) && /Wedding|Dinner|Work/.test(occ)); }), occ, season, avoid);
-      ids.push((sh || shoes[0]).id);
-    }
-    var extras = byCat("accessory").concat(byCat("jewelry"), byCat("bag"));
-    if (!/Beach|Travel|Everyday|Errands/.test(occ)) extras = extras.filter(function (e) { return !/sunglasses/i.test(e.name); });
-    if (/Gym/.test(occ)) extras = extras.filter(function (e) { return !/belt|watch/i.test(e.name); });
-    extras.sort(function (a, b) { return formalityScore(b, occ) - formalityScore(a, occ) + (Math.random() - 0.5); });
-    var nEx = Math.min(extras.length, 1 + (avoid.length % 2));
-    extras.slice(0, nEx).forEach(function (e) { ids.push(e.id); });
+    // Slight bonus for black + white / cream / navy / olive classic pairings
+    var names = colors.map(function (c) { return c.name; });
+    if (names.indexOf("black") >= 0 && names.indexOf("navy") >= 0 && accents.length === 0) score -= 1.5;
+    return score;
+  }
 
-    var names = ids.map(function (id) { return (itemById(id) || {}).name; }).filter(Boolean);
-    // Shuffle: if the random pick repeats an earlier outfit, swap in alternatives.
-    var key = function (arr) { return arr.slice().sort().join("|"); };
-    for (var tries = 0; tries < 6 && previous.some(function (a) { return key(a) === key(ids); }); tries++) {
-      var pool = state.items.filter(function (x) { return ids.indexOf(x.id) < 0 && x.category !== "other"; });
-      var swapIn = pool[Math.floor(Math.random() * pool.length)];
-      if (!swapIn) break;
-      var idx = ids.findIndex(function (id) { var x = itemById(id); return x && x.category === swapIn.category; });
-      if (idx >= 0) ids[idx] = swapIn.id; else ids.push(swapIn.id);
+  function scoreOutfit(items, req, wornMap, pinColors) {
+    var score = 0;
+    var targetF = targetFormality(req.baseOccasion || req.occasion, req.vibe);
+    var season = weatherSeason(req.weather);
+    var note = String(req.vibe || "").toLowerCase();
+    var main = items.filter(function (i) { return !isExtra(i); });
+    var extras = items.filter(isExtra);
+
+    // 1. Occasion & formality
+    var forms = [];
+    items.forEach(function (it) {
+      var fi = FORMALITY.indexOf(it.formality);
+      if (fi < 0) fi = 1;
+      if (!isExtra(it)) forms.push(fi);
+      score += Math.max(-4, 5 - Math.abs(fi - targetF) * 2.2);
+    });
+    if (forms.length >= 2) {
+      var spread = Math.max.apply(null, forms) - Math.min.apply(null, forms);
+      if (spread <= 1) score += 4;
+      else if (spread >= 3) score -= 6;
     }
-    if (req.anchor) ids = enforceAnchor(ids, req.anchor);
-    if (req.weather === "Hot") ids = ids.filter(function (id) { var it = itemById(id); return id === req.anchor || !it || it.category !== "outerwear"; });
-    var mainOrder = { top: 0, dress: 0, bottom: 1, outerwear: 2, shoes: 3, bag: 4, accessory: 5, jewelry: 6, other: 7 };
-    names = ids.map(itemById).filter(Boolean).sort(function (a, b) { return mainOrder[a.category] - mainOrder[b.category]; }).map(function (it) { return it.name; });
-    var occPhrases = { "Everyday": "everyday wear", "Date": "a date", "Flight": "a flight", "Workout": "a workout", "Wedding guest": "a wedding", "Party": "a party", "Night out": "a night out", "Beach": "the beach" };
+
+    // 2. Weather & warmth
+    var hasOuter = items.some(function (i) { return i.category === "outerwear"; });
+    items.forEach(function (it) {
+      var w = Number(it.warmth || 2);
+      if ((it.seasons || []).indexOf(season) >= 0) score += 2.2;
+      if (req.weather === "Hot") {
+        if (w <= 2) score += 2; else if (w >= 4) score -= 5;
+      } else if (req.weather === "Cool") {
+        if (w >= 3) score += 2.5; else if (w === 1 && !isExtra(it)) score -= 2;
+      } else if (req.weather === "Rainy") {
+        if (it.category === "shoes" && /sandal|heel|suede/i.test(it.subcategory + " " + it.material + " " + it.name)) score -= 6;
+        if (it.category === "shoes" && /boot|leather|loafer|sneaker/i.test(it.subcategory + " " + it.name)) score += 2;
+      }
+    });
+    if (req.weather === "Hot" && hasOuter) score -= 8;
+    if ((req.weather === "Cool" || req.weather === "Rainy") && hasOuter) score += 6;
+    if (req.weather === "Mild" && hasOuter) score += 1.5;
+
+    // Note keyword boosts
+    if (/walk|miles|airport|flight|errand|comfy/.test(note)) {
+      items.forEach(function (it) {
+        if (it.category === "shoes") {
+          if (/sneaker|loafer|flat|boot/i.test(it.subcategory + " " + it.name)) score += 5;
+          if (/heel|pump/i.test(it.subcategory + " " + it.name)) score -= 8;
+        }
+      });
+    }
+    if (/rooftop|breezy|evening|chilly|layer/.test(note) && hasOuter) score += 5;
+    if (/meeting|presentation|interview|office/.test(note) && items.some(function (i) { return /blazer|trouser|oxford|loafer|shirt/i.test(i.subcategory + " " + i.name); })) score += 4;
+
+    // 3. Color harmony
+    score += colorHarmonyScore(items);
+
+    // 4. Pattern balance (at most 1 loud pattern)
+    var loudCount = items.filter(function (i) { return LOUD_PATTERNS.indexOf(String(i.pattern || "solid").toLowerCase()) >= 0; }).length;
+    if (loudCount === 0) score += 2;
+    else if (loudCount === 1) score += 2.5;
+    else score -= loudCount * 4;
+
+    // 5. Inspo profile alignment
+    if (req.useInspo && state.profile) {
+      var palNames = (state.profile.palette || []).map(function (p) { return colorInfo(p.name).name; });
+      items.forEach(function (it) {
+        var ic = (it.colors || []).map(function (c) { return colorInfo(c).name; });
+        if (ic.some(function (c) { return palNames.indexOf(c) >= 0; })) score += 2;
+        if (it.vibe && (state.profile.vibes || []).some(function (v) { return String(v).toLowerCase().indexOf(it.vibe.toLowerCase()) >= 0; })) score += 1.5;
+      });
+    }
+
+    // 6. Inspo pin rebuild matching (color + CLIP cosine similarity if present)
+    if (req.pin) {
+      var pinEmb = req.pin.embedding;
+      items.forEach(function (it) {
+        if (pinColors && pinColors.length) {
+          var ic = (it.colors || []).map(function (c) { return colorInfo(c).name; });
+          if (ic.some(function (c) { return pinColors.indexOf(c) >= 0; })) score += 4.5;
+        }
+        if (pinEmb && it.embedding) {
+          score += cosineSim(pinEmb, it.embedding) * 12;
+        }
+      });
+    }
+
+    // 7. Recently worn penalty (encourages rotation)
+    items.forEach(function (it) {
+      if (wornMap[it.id]) score -= wornMap[it.id] * 3.5;
+    });
+
+    // 8. Accessory stacking bonus (1-2 extras feel finished)
+    if (extras.length === 1) score += 2.5;
+    else if (extras.length === 2) score += 3;
+    else if (extras.length > 2) score -= 2;
+
+    return score;
+  }
+
+  function buildOutfitCopy(items, req) {
+    var main = items.filter(function (i) { return !isExtra(i); });
+    var extras = items.filter(isExtra);
+    var top = main.filter(function (i) { return i.category === "top"; })[0];
+    var bot = main.filter(function (i) { return i.category === "bottom"; })[0];
+    var dress = main.filter(function (i) { return i.category === "dress"; })[0];
+    var outer = main.filter(function (i) { return i.category === "outerwear"; })[0];
+    var shoes = main.filter(function (i) { return i.category === "shoes"; })[0];
+    var occasion = req.occasion || "Everyday";
+    var weather = req.weather || "Mild";
+
+    var colors = [];
+    items.forEach(function (it) { if (it.colors && it.colors[0] && colors.indexOf(it.colors[0]) < 0) colors.push(it.colors[0]); });
+    var colorPhrase = colors.length >= 2 ? colors[0] + " and " + colors[1] : (colors[0] || "neutral tones");
+    var allNeutral = colors.every(function (c) { return colorInfo(c).neutral; });
+    var seed = items.reduce(function (acc, it) { return acc + it.id.charCodeAt(it.id.length - 1); }, 0);
+
+    var title = dress
+      ? cap(dress.name) + (outer ? " + " + outer.name.toLowerCase() : "")
+      : (top && bot ? cap(top.name) + " & " + bot.name.toLowerCase() : occasion + " look");
+    if (req.pin) title = "Rebuilt: " + title;
+
+    var basePair = dress
+      ? "The " + dress.name.toLowerCase() + (shoes ? " paired with your " + shoes.name.toLowerCase() : "")
+      : ((top ? "The " + top.name.toLowerCase() : "Your base layer") + (bot ? " with the " + bot.name.toLowerCase() : ""));
+
+    var whyTemplates = [
+      basePair + " hits the right " + occasion.toLowerCase() + " note without overtrying. " +
+        (allNeutral ? "Keeping the palette in " + colorPhrase + " makes the proportions look intentional and clean" : "Balancing " + colorPhrase + " gives the outfit clear contrast while staying cohesive") +
+        (outer ? ", and the " + outer.name.toLowerCase() + " adds structure for " + weather.toLowerCase() + " weather." : " for " + weather.toLowerCase() + " weather."),
+      "This combination works because the formality stays consistent from head to toe. " +
+        basePair + " anchors the look in " + colorPhrase +
+        (shoes ? ", while the " + shoes.name.toLowerCase() + " keeps it grounded for " + occasion.toLowerCase() + "." : "."),
+      (req.pin ? "Inspired by your saved look, " : "For " + occasion.toLowerCase() + ", ") +
+        basePair.charAt(0).toLowerCase() + basePair.slice(1) + " brings together " + colorPhrase + " in an easy, repeatable formula" +
+        (outer ? " — with the " + outer.name.toLowerCase() + " ready to layer on or off." : ".")
+    ];
+
+    var howParts = [];
+    if (top && bot) {
+      if (/shirt|button|oxford|tee|blouse/i.test(top.subcategory + " " + top.name)) {
+        howParts.push("Try a clean half-tuck or full tuck on the " + top.name.toLowerCase() + " to define the waist against the " + bot.name.toLowerCase() + ".");
+      } else {
+        howParts.push("Let the " + top.name.toLowerCase() + " sit naturally over the " + bot.name.toLowerCase() + " and push up the sleeves slightly for an easy line.");
+      }
+    } else if (dress) {
+      howParts.push("Let the " + dress.name.toLowerCase() + " carry the silhouette" + (outer ? ", and drape or unbutton the " + outer.name.toLowerCase() + " so it frames rather than hides it." : "."));
+    }
+    if (outer && weather === "Mild") howParts.push("Leave the " + outer.name.toLowerCase() + " open so the base colors still show through.");
+    if (extras.length) {
+      howParts.push("Finish with " + extras.map(function (e) { return "your " + e.name.toLowerCase(); }).join(" and ") + " — use Restack if you want a lighter or dressier accent.");
+    } else if (shoes) {
+      howParts.push("Keep the " + shoes.name.toLowerCase() + " clean and let the silhouette speak for itself.");
+    }
+
     return {
-      title: occ + " look" + (previous.length ? " #" + (previous.length + 1) : ""),
-      item_ids: ids,
-      why: "For " + (occPhrases[occ] || occ.toLowerCase()) + (req.weather ? " in " + req.weather.split(" (")[0].toLowerCase() + " weather" : "") + ", " +
-        (names.slice(0, 2).join(" with ").toLowerCase() || "these pieces") + " keeps the palette calm and polished, matching your inspiration board's clean, neutral style.",
-      tips: ["Keep accessories minimal so the outfit stays clean.", "Tuck or half-tuck the top for a sharper line."],
-      demo: true
+      title: title.slice(0, 72),
+      why: whyTemplates[seed % whyTemplates.length],
+      how: howParts.join(" "),
+      tips: howParts.slice(0, 3)
     };
   }
 
-  function mockGaps() {
-    var tees = state.items.filter(function (i) { return /tee|t-shirt/i.test((i.subcategory || "") + " " + i.name); }).length;
-    var tops = byCat("top").length;
-    return {
-      headline: "Stop buying t-shirts",
-      summary: "Your closet leans casual and neutral, which fits your inspiration board. The biggest imbalance is casual tops versus smarter, outfit-making pieces.",
-      overrepresented: [
-        { item: "T-shirts (" + tees + ")", note: "You already have enough casual tees in similar colors to cover the week." },
-        { item: "Casual tops (" + tops + " tops total)", note: "Lots of tops, fewer bottoms to pair them with." }
-      ],
-      missing: [
-        { item: "Tailored trousers in a light neutral", note: "Would unlock more smart-casual outfits with your shirts and blazer." },
-        { item: "A leather crossbody or structured bag", note: "Your inspiration looks often finish with a structured bag." },
-        { item: "A fine-knit polo or knit tee", note: "A smarter alternative to plain tees for dinner and dates." }
-      ],
-      advice: [
-        { action: "stop", text: "Stop buying t-shirts. You have " + tees + " already, and more won't create new kinds of outfits." },
-        { action: "buy", text: "Buy one pair of tailored trousers in cream or stone to pair with your oxford shirts and navy blazer." },
-        { action: "buy", text: "Add a structured leather bag in black or tan for dinner, work and wedding-guest looks." },
-        { action: "keep", text: "Keep building around your neutrals (cream, navy, camel, black). They match your inspiration palette and mix easily." }
-      ],
-      demo: true
-    };
+  function localStyle(req, avoidIds) {
+    var pinColorPromise = (req.pin && req.pin.image)
+      ? extractColorsFromBlob(req.pin.image, 3).then(function (cs) { return cs.map(function (c) { return c.name; }); })
+      : Promise.resolve([]);
+
+    return pinColorPromise.then(function (pinColors) {
+      var tops = byCat("top"), bottoms = byCat("bottom"), dresses = byCat("dress");
+      var outers = byCat("outerwear"), shoes = byCat("shoes");
+      var extrasPool = state.items.filter(isExtra);
+      var anchor = req.anchor ? itemById(req.anchor) : null;
+      var wornMap = recentlyWornSet();
+      var avoidSigs = (avoidIds || []).map(sig);
+
+      // Build base candidates (either top+bottom or dress), strictly enforcing anchor when set
+      var bases = [];
+      if (!anchor || anchor.category !== "dress") {
+        var tList = (anchor && anchor.category === "top") ? [anchor] : tops;
+        var bList = (anchor && anchor.category === "bottom") ? [anchor] : bottoms;
+        tList.forEach(function (t) {
+          bList.forEach(function (b) { bases.push([t, b]); });
+        });
+      }
+      if (!anchor || anchor.category === "dress" || (anchor.category !== "top" && anchor.category !== "bottom")) {
+        var dList = (anchor && anchor.category === "dress") ? [anchor] : dresses;
+        dList.forEach(function (d) { bases.push([d]); });
+      }
+      if (!bases.length) {
+        // Fallback for very sparse closets
+        var fallback = anchor ? [anchor] : state.items.slice(0, 3);
+        bases.push(fallback);
+      }
+
+      var shoeChoices = (anchor && anchor.category === "shoes") ? [anchor] : (shoes.length ? shoes : [null]);
+      var outerChoices = (anchor && anchor.category === "outerwear")
+        ? [anchor]
+        : (req.weather === "Hot" ? [null] : [null].concat(outers));
+
+      var scored = [];
+      bases.forEach(function (base) {
+        shoeChoices.forEach(function (sh) {
+          outerChoices.forEach(function (ou) {
+            var core = base.slice();
+            if (ou) core.push(ou);
+            if (sh) core.push(sh);
+            if (anchor && core.indexOf(anchor) < 0 && isExtra(anchor)) core.push(anchor);
+            // Pick up to 1-2 best complementary accessories
+            var availExtras = extrasPool.filter(function (e) { return core.indexOf(e) < 0; });
+            var rankedExtras = availExtras.map(function (e) {
+              return { e: e, s: scoreOutfit(core.concat([e]), req, wornMap, pinColors) };
+            }).sort(function (a, b) { return b.s - a.s; });
+            var full = core.slice();
+            var needExtras = (anchor && isExtra(anchor)) ? 1 : 2;
+            for (var k = 0; k < Math.min(needExtras, rankedExtras.length); k++) {
+              // Avoid two bags
+              if (rankedExtras[k].e.category === "bag" && full.some(function (x) { return x.category === "bag"; })) continue;
+              full.push(rankedExtras[k].e);
+            }
+            var ids = full.map(function (x) { return x.id; });
+            var sc = scoreOutfit(full, req, wornMap, pinColors);
+            if (avoidSigs.indexOf(sig(ids)) >= 0) sc -= 25;
+            scored.push({ items: full, itemIds: ids, score: sc });
+          });
+        });
+      });
+
+      scored.sort(function (a, b) { return b.score - a.score; });
+      // Deduplicate by signature
+      var unique = [], seenS = {};
+      scored.forEach(function (c) {
+        var sg = sig(c.itemIds);
+        if (!seenS[sg]) { seenS[sg] = true; unique.push(c); }
+      });
+
+      var best = unique[0] || { items: state.items.slice(0, 3), itemIds: state.items.slice(0, 3).map(function (x) { return x.id; }), score: 0 };
+      var copy = buildOutfitCopy(best.items, req);
+      var result = {
+        title: copy.title,
+        itemIds: best.itemIds,
+        why: copy.why,
+        how: copy.how,
+        tips: copy.tips,
+        alternatives: unique.slice(1, 5).map(function (u) { return u.itemIds; })
+      };
+
+      // Optional Gemini wording polish (keeps exact verified local itemIds; silent fallback on any error)
+      if (!hasGeminiKey()) return delay(220).then(function () { return result; });
+      var desc = best.items.map(function (i) { return i.name + " (" + (i.colors || []).join("/") + " " + i.category + ", " + i.formality + ")"; }).join("; ");
+      return geminiGenerateJSON(
+        'Write concise, natural stylist notes for this outfit as JSON {"title": "short 3-5 word title", "why": "2-sentence paragraph why it works", "how": "2-sentence paragraph how to wear it"}. Occasion: ' +
+        (req.occasion || "Everyday") + ". Weather: " + (req.weather || "Mild") + (req.vibe ? ". Note: " + req.vibe : "") + ". Pieces: " + desc
+      ).then(function (g) {
+        if (g && g.why && g.how) {
+          if (g.title) result.title = String(g.title).slice(0, 72);
+          result.why = String(g.why);
+          result.how = String(g.how);
+        }
+        return result;
+      });
+    });
   }
 
+  function aiStyle(req, avoidIds) {
+    return localStyle(req, avoidIds);
+  }
+
+  // ---------- Rule-Based Capsule Gap Analysis (Check tab) ----------
+  function localGaps() {
+    var items = state.items;
+    var counts = {};
+    CATEGORIES.forEach(function (c) { counts[c.id] = 0; });
+    var subCounts = {};
+    items.forEach(function (it) {
+      counts[it.category] = (counts[it.category] || 0) + 1;
+      var sub = String(it.subcategory || "").toLowerCase().trim();
+      if (sub) subCounts[sub] = (subCounts[sub] || 0) + 1;
+    });
+
+    var actions = [];
+    var over = [], missing = [];
+
+    // 1. Check for overrepresented subcategories (e.g. t-shirts, sneakers) or top-heavy ratio
+    var topSub = Object.keys(subCounts).sort(function (a, b) { return subCounts[b] - subCounts[a]; })[0];
+    if (topSub && subCounts[topSub] >= 4) {
+      var stopMsg = "Stop buying " + topSub + "s: you already have " + subCounts[topSub];
+      over.push(stopMsg);
+      actions.push({ type: "stop", title: "Stop buying " + topSub + "s", detail: "You already own " + subCounts[topSub] + " " + topSub + "s. Rotate what you have before adding another." });
+    } else if (counts.top >= Math.max(4, counts.bottom * 2)) {
+      over.push("Tops (" + counts.top + ") outnumber bottoms (" + counts.bottom + ") by more than 2 to 1.");
+      actions.push({ type: "stop", title: "Stop buying tops", detail: "You have " + counts.top + " tops for only " + counts.bottom + " bottoms — new tops won't unlock as many fresh outfits as one versatile bottom." });
+    }
+
+    // 2. Check missing capsule essentials
+    if (counts.outerwear === 0) {
+      missing.push("A versatile layering piece (light jacket, overshirt, or blazer)");
+      actions.push({ type: "buy", title: "Buy one versatile outer layer", detail: "You have 0 outerwear pieces. One structured jacket or blazer instantly doubles your cool-weather and dinner options." });
+    } else if (counts.outerwear < 2 && items.length >= 6) {
+      missing.push("A second outer layer to shift between casual and dressier plans");
+      actions.push({ type: "buy", title: "Add a second outer layer", detail: "You only have " + counts.outerwear + " outerwear piece. Adding a contrasting layer (like a trench or blazer) opens up more Looks." });
+    }
+
+    var smartShoes = items.filter(function (i) { return i.category === "shoes" && FORMALITY.indexOf(i.formality) >= 2; });
+    if (counts.shoes === 0) {
+      missing.push("Everyday shoes to anchor your outfits");
+      actions.push({ type: "buy", title: "Add everyday footwear", detail: "No shoes are logged in your closet yet." });
+    } else if (!smartShoes.length) {
+      missing.push("A smart-casual shoe (loafers, clean boots, or minimal dress shoes)");
+      actions.push({ type: "buy", title: "Buy a smart-casual shoe", detail: "Your " + counts.shoes + " pair" + (counts.shoes === 1 ? "" : "s") + " lean casual. One elevated pair bridges work, dates, and dinner effortlessly." });
+    }
+
+    var smartPieces = items.filter(function (i) { return !isExtra(i) && FORMALITY.indexOf(i.formality) >= 3; });
+    if (!smartPieces.length && items.length >= 4) {
+      missing.push("At least one tailored or business-ready piece");
+      actions.push({ type: "buy", title: "Add one tailored piece", detail: "Your closet is mostly casual. One tailored trouser, blazer, or dressy shirt covers work and formal invites." });
+    }
+
+    // 3. Check Inspo palette gap
+    if (state.profile && state.profile.palette && state.profile.palette.length) {
+      var ownedColors = {};
+      items.forEach(function (i) { (i.colors || []).forEach(function (c) { ownedColors[colorInfo(c).name] = true; }); });
+      var gapColor = state.profile.palette.filter(function (p) { return !ownedColors[colorInfo(p.name).name]; })[0];
+      if (gapColor) {
+        missing.push(gapColor.name + " piece (shows up in your Inspo board)");
+        actions.push({ type: "buy", title: ("Try " + (/^[aeiou]/i.test(gapColor.name) ? "an " : "a ") + gapColor.name.toLowerCase() + " piece"), detail: gapColor.name + " appears in your Inspiration palette, but you don't own anything in that tone yet." });
+      }
+    }
+
+    // 4. Keep strengths (neutrals / balanced base)
+    var neutralItems = items.filter(function (i) { return (i.colors || []).some(function (c) { return colorInfo(c).neutral; }); });
+    if (neutralItems.length >= Math.ceil(items.length * 0.5)) {
+      actions.push({ type: "keep", title: "Keep your neutral color discipline", detail: neutralItems.length + " of your " + items.length + " pieces sit in easy neutrals, which is why your wardrobe mixes and matches so cleanly." });
+    } else {
+      actions.push({ type: "keep", title: "Keep your statement color personality", detail: "Your closet has strong color variety — pairing one colorful hero piece with neutral staples keeps it sharp." });
+    }
+
+    var extrasCount = counts.bag + counts.accessory + counts.jewelry;
+    if (extrasCount === 0 && items.length >= 4) {
+      actions.push({ type: "buy", title: "Add 1–2 finishing accessories", detail: "A leather belt, watch, or everyday tote makes simple outfits look styled with almost no effort." });
+    } else if (extrasCount >= 2) {
+      actions.push({ type: "keep", title: "Keep rotating your accessories", detail: "You have " + extrasCount + " accessories/bags ready for Restack — swap them to refresh familiar outfits for free." });
+    }
+
+    // Ensure 3-5 concrete suggestions
+    actions = actions.slice(0, 5);
+    var headline = actions[0] ? actions[0].title : "Your wardrobe is well balanced";
+    var summary = "Based on " + items.length + " pieces (" + counts.top + " tops, " + counts.bottom + " bottoms, " + counts.outerwear + " outerwear, " + counts.shoes + " shoes), you can already build " + fmtNum(outfitCount(items).total) + " outfits.";
+
+    var localRes = {
+      headline: headline,
+      summary: summary,
+      overrepresented: over.map(function (s) { return { item: s, note: "" }; }),
+      missing: missing.map(function (s) { return { item: s, note: "" }; }),
+      advice: actions.map(function (a) { return { action: a.type, text: a.title + " — " + a.detail }; }),
+      actions: actions
+    };
+
+    if (!hasGeminiKey()) return delay(200).then(function () { return localRes; });
+    return geminiGenerateJSON(
+      'Polish this wardrobe gap summary into crisp, encouraging stylist copy. Keep the exact facts and counts. Return JSON {"headline": "...", "summary": "..."}. Input: ' + JSON.stringify({ headline: localRes.headline, summary: localRes.summary, actions: actions })
+    ).then(function (g) {
+      if (g && g.headline) localRes.headline = String(g.headline);
+      if (g && g.summary) localRes.summary = String(g.summary);
+      return localRes;
+    });
+  }
+
+  function aiGaps() { return localGaps(); }
   // ======================================================================
   // Sheets (modal bottom sheets)
   // ======================================================================
@@ -949,7 +1631,7 @@
     $("#closetName").textContent = state.settings.closetName || "My wardrobe";
     var pill = $("#demoPill");
     pill.classList.toggle("hidden", !state.demo);
-    pill.textContent = hasKey() ? "Demo items" : "Demo";
+    pill.textContent = hasGeminiKey() ? "Demo items" : "Demo";
   }
 
   var TAB_ALIASES = { style: "build", lookbook: "looks", insights: "check" };
@@ -974,9 +1656,7 @@
   function rerender() { renderHeader(); renderTab(state.tab); }
 
   function aiNotice() {
-    if (hasKey()) return "";
-    if (state.demo) return '<div class="note mt mb">Demo mode: AI results are simulated. Add your OpenAI API key in Settings to use real AI on your own clothes.</div>';
-    return '<div class="note warn mb">No OpenAI API key yet. Add one in Settings, or load the demo closet to explore. <button class="btn btn-sm mt" data-action="settings">Open Settings</button></div>';
+    return "";
   }
 
   // ---------------- Closet ----------------
@@ -1078,9 +1758,9 @@
   function itemDetailHTML(it, showFlat) {
     return '<div class="detail-img"><img src="' + esc(itemImage(it, showFlat ? "flat" : "original")) + '" alt="' + esc(it.name) + '"></div>' +
       '<div class="btn-row mt" style="justify-content:space-between;align-items:center">' +
-      '<div class="segmented" role="group" aria-label="Show original or flat image"><button data-show="original" aria-pressed="' + (!showFlat) + '">Original</button><button data-show="flat" aria-pressed="' + showFlat + '"' + (it.flat ? "" : " disabled") + ">Flat</button></div>" +
-      '<button class="btn btn-sm ' + (it.flat ? "" : "btn-primary") + '" data-iron>' + (it.flat ? "Re-iron flat" : "Iron it flat") + "</button></div>" +
-      '<p class="help mt" data-iron-status></p>' +
+      '<div class="segmented" role="group" aria-label="Show original or cutout image"><button data-show="original" aria-pressed="' + (!showFlat) + '">Original</button><button data-show="flat" aria-pressed="' + showFlat + '"' + (it.flat ? "" : " disabled") + ">Cutout</button></div>" +
+      '<button class="btn btn-sm ' + (it.flat ? "" : "btn-primary") + '" data-iron>' + (it.flat ? "Re-cut background" : "Remove background") + "</button></div>" +
+      '<p class="help mt" data-iron-status>On-device cutout removes the background and centers the piece on a clean tile (cannot iron out wrinkles).</p>' +
       '<div class="divider"></div>' +
       '<form data-tags>' +
       '<label class="field"><span>Name</span><input type="text" name="name" value="' + esc(it.name) + '"></label>' +
@@ -1120,15 +1800,15 @@
         });
       });
       w.querySelector("[data-iron]").addEventListener("click", function () {
-        if (!aiAvailable()) { toast("Add your OpenAI API key in Settings first.", true); return; }
+        
         var btn = w.querySelector("[data-iron]");
         var st = w.querySelector("[data-iron-status]");
         btn.disabled = true;
-        st.innerHTML = '<span class="spinner"></span> ' + (useMockAI() ? "Demo: creating a flat render…" : "Asking the image model to iron it flat… this can take up to a minute.");
+        st.innerHTML = '<span class="spinner"></span> Removing background on your device… (first run downloads ~42 MB model once)';
         aiIron(it).then(function (blob) {
           it.flat = blob; it.preferFlat = true; showFlat = true;
           return saveItem(it);
-        }).then(function () { refresh(); renderTab(state.tab); toast("Flat render ready"); }, function (err) {
+        }).then(function () { refresh(); renderTab(state.tab); toast("Clean cutout ready"); }, function (err) {
           btn.disabled = false; st.textContent = err.message;
         });
       });
@@ -1151,14 +1831,14 @@
         saveItem(it).then(function () { closeSheet(); rerender(); toast("Saved"); });
       });
       w.querySelector("[data-retag]").addEventListener("click", function () {
-        if (!aiAvailable()) { toast("Add your OpenAI API key in Settings first.", true); return; }
+        
         var b = w.querySelector("[data-retag]");
         b.disabled = true; b.textContent = "Tagging…";
         aiTag(it).then(function (tags) {
-          if (useMockAI() && it.demo) return; // keep sample tags in demo
+          if (false && it.demo) return; // keep sample tags in demo
           Object.assign(it, tags, { tagged: true });
           return saveItem(it);
-        }).then(function () { refresh(); renderTab(state.tab); toast(useMockAI() && it.demo ? "Demo tags kept" : "Tags updated"); }, function (err) { b.disabled = false; b.textContent = "Re-tag with AI"; toast(err.message, true); });
+        }).then(function () { refresh(); renderTab(state.tab); toast(false && it.demo ? "Demo tags kept" : "Tags updated"); }, function (err) { b.disabled = false; b.textContent = "Re-tag with AI"; toast(err.message, true); });
       });
       w.querySelector("[data-delete]").addEventListener("click", function () {
         confirmSheet("Delete piece?", "Remove “" + it.name + "” from your closet? Saved outfits that use it will lose this piece.", "Delete", true).then(function (yes) {
@@ -1244,8 +1924,8 @@
   function ironAll() {
     var todo = state.items.filter(function (i) { return !i.flat; });
     if (!todo.length) return;
-    if (!aiAvailable()) { toast("Add your OpenAI API key in Settings first.", true); return; }
-    confirmSheet("Iron " + todo.length + " pieces flat?", useMockAI() ? "Demo mode: flat renders are simulated." : "This sends each photo to the OpenAI image model, which costs money per image. Keep the app open until it finishes.", "Start").then(function (yes) {
+    
+    confirmSheet("Clean backgrounds for " + todo.length + " pieces?", "Runs free on-device background removal for each piece and saves the cutout next to your original photo (cannot remove wrinkles).", "Start").then(function (yes) {
       if (!yes) return;
       todo.forEach(function (it) { state.queue.push({ id: uid("q"), itemId: it.id, name: it.name, status: "waiting-flat", label: "Waiting", thumb: itemImage(it, "original") }); });
       renderCloset();
@@ -1270,8 +1950,8 @@
     step();
   }
   function retagAll() {
-    if (!aiAvailable()) { toast("Add your OpenAI API key in Settings first.", true); return; }
-    if (useMockAI()) { toast("Demo items already have sample tags."); return; }
+    
+    if (false) { toast("Demo items already have sample tags."); return; }
     confirmSheet("Re-tag all pieces?", "AI will re-tag " + state.items.length + " pieces. Tags you edited by hand will be replaced.", "Re-tag").then(function (yes) {
       if (!yes) return;
       var list = state.items.slice();
@@ -1567,7 +2247,7 @@
   function runStyle(shuffle, pin) {
     var s = state.style;
     if (!state.items.length) { toast("Add pieces to your closet first.", true); return; }
-    if (!aiAvailable()) { s.error = "Add your OpenAI API key in Settings, or load the demo closet."; renderStyle(); return; }
+    
     if (s.loading) return;
     var controller = window.AbortController ? new AbortController() : null;
     var run = ++styleRun;
@@ -1600,7 +2280,7 @@
         var ids = enforceAnchor(check.valid, req.anchor);
         var cats = ids.map(function (id) { return itemById(id).category; });
         var hasBase = (cats.indexOf("top") >= 0 && cats.indexOf("bottom") >= 0) || cats.indexOf("dress") >= 0;
-        if (!hasBase && n < 1 && !useMockAI()) return attempt(n + 1);
+        if (!hasBase && n < 1 && !false) return attempt(n + 1);
         return {
           title: String(res.title || req.occasion + " look").slice(0, 80),
           itemIds: ids,
@@ -1611,7 +2291,7 @@
           occasion: req.occasion,
           weather: req.weather,
           inspoId: pin ? pin.id : "",
-          demo: useMockAI()
+          demo: false
         };
       });
     };
@@ -1780,7 +2460,7 @@
         seen[s] = true;
         var gk = "gen:" + s;
         var d = drafts.get(gk);
-        if (!d) { d = { key: gk, generated: true, itemIds: ids, occasion: "", demo: state.demo && !hasKey() }; drafts.set(gk, d); }
+        if (!d) { d = { key: gk, generated: true, itemIds: ids, occasion: "", demo: state.demo && !hasGeminiKey() }; drafts.set(gk, d); }
         list.push(d);
       }
       more = model.total > 0 && i < model.total;
@@ -1988,34 +2668,87 @@
   }
   function aiHonest(o) {
     var items = validIds(o).map(itemById);
-    if (useMockAI()) return delay(900).then(function () {
-      var forms = items.filter(function (i) { return !isExtra(i); }).map(function (i) { return FORMALITY.indexOf(i.formality); }).filter(function (n) { return n >= 0; });
-      var spread = forms.length ? Math.max.apply(null, forms) - Math.min.apply(null, forms) : 0;
-      var hasShoes = items.some(function (i) { return i.category === "shoes"; });
-      if (!hasShoes && byCat("shoes").length) return { verdict: "Finish it with shoes", take: "The clothes go together, but this outfit has no shoes selected.", suggestion: "Use Change pieces to add a pair that matches the formality of the rest.", demo: true };
-      if (spread >= 3) return { verdict: "Mixed levels of dress", take: "Some pieces are much dressier than others, which can look unintentional.", suggestion: "Swap one main piece so the whole outfit sits closer to the same level.", demo: true };
-      if (layerOf(o).length && /Hot/.test(o.weather || "")) return { verdict: "Warm for hot weather", take: "This works visually, but the extra layer will be uncomfortable in the heat.", suggestion: "Take off the outerwear or carry it instead.", demo: true };
-      return { verdict: "Solid, a little safe", take: "The colors and proportions are balanced, and nothing here clashes. It reads polished rather than memorable.", suggestion: items.some(isExtra) ? "Let one accessory stand out, or roll the sleeves to loosen the look." : "Add one accessory, like a watch or belt, to make it feel finished.", demo: true };
-    });
-    var catalog = items.map(function (i) { return { id: i.id, name: i.name, category: i.category, colors: i.colors, pattern: i.pattern, formality: i.formality, warmth: i.warmth }; });
-    return askJSON({
-      schemaName: "honest_take", schema: HONEST_SCHEMA,
-      system: "You are a frank but kind personal stylist.",
-      prompt: "Give an honest take on this outfit. Return a short verdict (under 8 words), a candid 1–2 sentence assessment, and one specific suggestion. Only suggest adding pieces the user owns.\nOccasion: " + (o.occasion || "unspecified") +
-        "\nWeather: " + (o.weather || "unspecified") +
-        "\nOutfit: " + JSON.stringify(catalog) +
-        "\nInspiration style profile: " + profileForAI() +
-        "\nFull closet: " + JSON.stringify(catalogForAI())
+    var main = items.filter(function (i) { return !isExtra(i); });
+    var extras = items.filter(isExtra);
+    var forms = main.map(function (i) { return FORMALITY.indexOf(i.formality); }).filter(function (n) { return n >= 0; });
+    var spread = forms.length ? Math.max.apply(null, forms) - Math.min.apply(null, forms) : 0;
+    var hasShoes = items.some(function (i) { return i.category === "shoes"; });
+    var loud = items.filter(function (i) { return LOUD_PATTERNS.indexOf(String(i.pattern || "solid").toLowerCase()) >= 0; });
+    var harmony = colorHarmonyScore(items);
+    var ownedExtras = state.items.filter(function (i) { return isExtra(i) && items.indexOf(i) < 0; });
+    var ownedOuters = state.items.filter(function (i) { return i.category === "outerwear" && items.indexOf(i) < 0; });
+    var ownedShoes = state.items.filter(function (i) { return i.category === "shoes" && items.indexOf(i) < 0; });
+
+    var res;
+    if (!hasShoes && byCat("shoes").length) {
+      var pickSh = ownedShoes[0];
+      res = {
+        verdict: "Finish it with shoes",
+        take: "The clothing pieces work together, but there's no footwear picked yet to ground the silhouette.",
+        suggestion: pickSh ? "Use Change pieces to add your " + pickSh.name + "." : "Use Change pieces to add shoes that match the outfit's formality."
+      };
+    } else if (loud.length >= 2) {
+      res = {
+        verdict: "Two patterns competing",
+        take: loud[0].name + " and " + loud[1].name + " both pull focus, which can make the look feel busy.",
+        suggestion: "Swap one patterned piece for a solid neutral using Change pieces so the other stands out."
+      };
+    } else if (spread >= 3) {
+      res = {
+        verdict: "Mixed levels of dress",
+        take: "There is a wide formality gap across your pieces, which can look accidental rather than styled.",
+        suggestion: "Swap either the dressiest or most casual piece so everything sits within one level of each other."
+      };
+    } else if (layerOf(o).length && /Hot/.test(o.weather || "")) {
+      res = {
+        verdict: "Too warm for hot weather",
+        take: "Visually the layering works, but wearing " + layerOf(o)[0].name.toLowerCase() + " in hot weather will feel heavy.",
+        suggestion: "Drop the outer layer or carry it just for air-conditioned spaces."
+      };
+    } else if (!layerOf(o).length && /Cool|Rainy/.test(o.weather || "") && ownedOuters.length) {
+      res = {
+        verdict: "Needs a weather layer",
+        take: "The base outfit is cohesive, but it looks under-dressed for " + (o.weather || "cool").toLowerCase() + " weather.",
+        suggestion: "Layer on your " + ownedOuters[0].name + " to add warmth and structure."
+      };
+    } else if (harmony < 2) {
+      res = {
+        verdict: "Colors feel slightly disconnected",
+        take: "The color temperatures are pulling in different directions instead of anchoring around a neutral.",
+        suggestion: "Swap one piece for a black, cream, navy, or stone staple to tie the palette together."
+      };
+    } else if (!extras.length && ownedExtras.length) {
+      res = {
+        verdict: "Clean, ready for one finishing touch",
+        take: "The colors and proportions are balanced and nothing clashes — it reads sharp, just slightly minimal.",
+        suggestion: "Add your " + ownedExtras[0].name + " (or tap Restack) to give it a styled focal point."
+      };
+    } else {
+      res = {
+        verdict: "Balanced and genuinely wearable",
+        take: "Your proportions, formality, and color harmony all line up cleanly for " + (o.occasion || "everyday").toLowerCase() + ".",
+        suggestion: extras.length ? "Play with fit details — a clean tuck or rolled sleeves — or tap Restack to test a different accessory mood." : "Keep the fit crisp and let the clean lines do the work."
+      };
+    }
+
+    if (!hasGeminiKey()) return delay(200).then(function () { return res; });
+    var desc = items.map(function (i) { return i.name + " (" + (i.colors || []).join("/") + ", " + i.formality + ")"; }).join("; ");
+    return geminiGenerateJSON(
+      'Give a frank, kind stylist Honest Take on this outfit as JSON {"verdict": "under 7 words", "take": "1-2 candid sentences", "suggestion": "1 specific tip"}. Occasion: ' +
+      (o.occasion || "Everyday") + ". Weather: " + (o.weather || "Mild") + ". Pieces: " + desc
+    ).then(function (g) {
+      if (g && g.verdict && g.take) return { verdict: String(g.verdict), take: String(g.take), suggestion: String(g.suggestion || res.suggestion) };
+      return res;
     });
   }
   function requestHonest(o, redraw) {
-    if (!aiAvailable()) { toast("Add your OpenAI API key in Settings, or load the demo closet.", true); return Promise.resolve(null); }
+    
     return persistLook(o, {}).then(function (t) {
       t._honestLoading = true;
       if (redraw) redraw();
       return aiHonest(t).then(function (h) {
         delete t._honestLoading;
-        h.demo = useMockAI();
+        h.demo = false;
         h.updatedAt = Date.now();
         return persistLook(t, { honest: h });
       }, function (err) {
@@ -2140,12 +2873,12 @@
   }
 
   function analyzeInspo() {
-    if (!aiAvailable()) { toast("Add your OpenAI API key in Settings first.", true); return; }
+    
     var btn = $('[data-action="analyze-inspo"]');
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Analyzing…'; }
     aiProfile().then(function (p) {
       p.updatedAt = Date.now();
-      p.demo = useMockAI();
+      p.demo = false;
       state.profile = p;
       return kvSet("profile", p);
     }).then(function () { renderInspo(); toast("Style profile updated"); }, function (err) { renderInspo(); toast(err.message, true); });
@@ -2173,12 +2906,11 @@
       if (!state.items.length) html += '<div class="empty"><p>Add pieces to your closet to analyze gaps.</p><div class="btn-row"><button class="btn btn-primary" data-action="goto-closet">Go to Closet</button></div></div>';
       else if (!g) html += '<div class="panel mb"><h3 class="subhead">Find your wardrobe gaps</h3><p class="muted mt">See what you own too much of, what&apos;s missing, and what to buy or stop buying.</p><button class="btn btn-primary mt" data-action="analyze-gaps"' + (state.gapsLoading ? " disabled" : "") + ">" + (state.gapsLoading ? '<span class="spinner"></span> Analyzing…' : "Analyze my wardrobe") + "</button></div>";
       if (g) {
-        if ((g.advice || []).length) html += '<h3 class="subhead section-gap">What to do</h3><div class="advice">' + g.advice.map(function (a) {
-          return '<div class="advice-item"><span class="advice-kind ' + esc(a.action) + '">' + esc(a.action) + "</span><span>" + esc(a.text) + "</span></div>";
-        }).join("") + "</div>";
+        if (g.actions && g.actions.length) html += '<h3 class="subhead section-gap">What to do</h3><div class="gap-list">' + g.actions.map(function (a) { var cls = a.type === "buy" ? "buy" : (a.type === "stop" ? "stop" : "keep"); return '<div class="gap-row"><div class="gap-row-head"><span class="gap-badge ' + cls + '">' + esc(a.type) + '</span><span>' + esc(a.title) + '</span></div><p>' + esc(a.detail) + '</p></div>'; }).join("") + "</div>";
+        else if ((g.advice || []).length) html += '<h3 class="subhead section-gap">What to do</h3><div class="advice">' + g.advice.map(function (a) { return '<div class="advice-item"><span class="advice-kind ' + esc(a.action) + '">' + esc(a.action) + "</span><span>" + esc(a.text) + "</span></div>"; }).join("") + "</div>";
         html += '<div class="chart-grid mt">';
-        if ((g.overrepresented || []).length) html += '<div class="panel"><h3 class="subhead">Over-represented</h3><ul class="gap-list">' + g.overrepresented.map(function (x) { return "<li><b>" + esc(x.item) + "</b>" + esc(x.note) + "</li>"; }).join("") + "</ul></div>";
-        if ((g.missing || []).length) html += '<div class="panel"><h3 class="subhead">Missing</h3><ul class="gap-list">' + g.missing.map(function (x) { return "<li><b>" + esc(x.item) + "</b>" + esc(x.note) + "</li>"; }).join("") + "</ul></div>";
+        if ((g.overrepresented || []).length) html += '<div class="panel"><h3 class="subhead">Over-represented</h3><ul class="gap-list">' + g.overrepresented.map(function (x) { return "<li>" + esc(typeof x === "string" ? x : (x.category || x.note || "")) + "</li>"; }).join("") + "</ul></div>";
+        if ((g.missing || []).length) html += '<div class="panel"><h3 class="subhead">Missing</h3><ul class="gap-list">' + g.missing.map(function (x) { return "<li>" + esc(typeof x === "string" ? x : (x.item || x.reason || "")) + "</li>"; }).join("") + "</ul></div>";
         html += "</div>";
         html += '<div class="mt"><button class="btn" data-action="analyze-gaps"' + (state.gapsLoading ? " disabled" : "") + ">" + (state.gapsLoading ? '<span class="spinner"></span> Analyzing…' : "Re-analyze my wardrobe") + "</button></div>";
       }
@@ -2193,7 +2925,7 @@
           var ids = model.at(i);
           if (findStoredBySig(ids)) continue;
           var gk = "gen:" + sig(ids);
-          if (!drafts.has(gk)) drafts.set(gk, { key: gk, generated: true, itemIds: ids, demo: state.demo && !hasKey() });
+          if (!drafts.has(gk)) drafts.set(gk, { key: gk, generated: true, itemIds: ids, demo: state.demo && !hasGeminiKey() });
           candidates.push(drafts.get(gk));
         }
       }
@@ -2221,12 +2953,12 @@
   }
 
   function analyzeGaps() {
-    if (!aiAvailable()) { toast("Add your OpenAI API key in Settings first.", true); return; }
+    
     if (state.gapsLoading) return;
     state.gapsLoading = true;
     renderInsights();
     aiGaps().then(function (g) {
-      g.demo = useMockAI();
+      g.demo = false;
       g.updatedAt = Date.now();
       state.gaps = g;
       return kvSet("gaps", g);
@@ -2293,7 +3025,7 @@
       var ids = model.at(i);
       if (findStoredBySig(ids)) continue;
       var gk = "gen:" + sig(ids);
-      if (!drafts.has(gk)) drafts.set(gk, { key: gk, generated: true, itemIds: ids, demo: state.demo && !hasKey() });
+      if (!drafts.has(gk)) drafts.set(gk, { key: gk, generated: true, itemIds: ids, demo: state.demo && !hasGeminiKey() });
       list.push(drafts.get(gk));
     }
     var w = openSheet("Add outfit · " + prettyDate(day), '<div class="stack">' + list.map(function (o) {
@@ -2314,60 +3046,82 @@
 
   function openSettings() {
     var s = state.settings;
-    var key = apiKey();
-    var masked = key ? key.slice(0, 7) + "…" + key.slice(-4) : "";
-    var w = openSheet("Settings",
-      '<div class="stack">' +
-      '<div class="panel"><p class="eyebrow">OpenAI API key</p>' +
-      '<label class="field mt"><span>' + (key ? "Saved key: " + esc(masked) : "Paste your key (starts with sk-)") + '</span><input type="password" id="apiKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-…"></label>' +
-      '<div class="btn-row"><button class="btn btn-primary btn-sm" data-save-key>Save key</button><button class="btn btn-sm" data-test-key>Test key</button>' + (key ? '<button class="btn btn-sm btn-danger" data-clear-key>Remove key</button>' : "") + "</div>" +
-      '<p class="help mt" id="keyStatus"></p>' +
-      '<div class="note mt">Your key is stored only in this browser\'s local storage on this device. It never leaves the device except in requests sent directly to OpenAI (api.openai.com). Anyone who can use this device and browser could read it, so remove it on shared devices. Get a key at platform.openai.com → API keys.</div></div>' +
+    var key = geminiKey();
+    var masked = key ? key.slice(0, 6) + "…" + key.slice(-4) : "";
+    var html =
+      '<div class="panel"><p class="eyebrow">On-device AI (Free &amp; unlimited)</p>' +
+      '<p class="help mt">Background removal (<code>ormbg-ONNX</code> ~42 MB, fallback <code>modnet</code> ~6 MB), CLIP auto-tagging (~146 MB), color analysis, styling, and gap checks all run right in your browser with no account and no limits.</p>' +
+      '<p class="help mt">Cutout model: <strong>' + esc(MODEL_STATUS.bg) + '</strong> · CLIP model: <strong>' + esc(MODEL_STATUS.clip) + '</strong></p>' +
+      '<div class="btn-row mt"><button class="btn btn-sm" id="preloadBgBtn">Preload cutout model</button><button class="btn btn-sm" id="clearModelCacheBtn">Clear model cache</button></div>' +
+      '<p class="help mt" id="localAiStatus"></p></div>' +
 
-      '<div class="panel"><p class="eyebrow">Models</p>' +
-      '<label class="field mt"><span>Vision &amp; styling model</span><input type="text" id="visionModel" value="' + esc(s.visionModel) + '" list="visionModels"></label>' +
-      '<datalist id="visionModels"><option value="gpt-6-luna"><option value="gpt-6.1-terra"><option value="gpt-6.2-sol"><option value="gpt-6.3-astra"></datalist>' +
-      '<label class="field"><span>Image model (flat renders)</span><input type="text" id="imageModel" value="' + esc(s.imageModel) + '" list="imageModels"></label>' +
-      '<datalist id="imageModels"><option value="gpt-image-2.5-flare"><option value="gpt-image-2.5-sunburst"><option value="gpt-image-2.6-flare"><option value="gpt-image-2.6-sunburst"><option value="gpt-image-1"></datalist>' +
-      '<label class="field"><span>Flat render quality</span><select id="imageQuality">' + ["low", "medium", "high"].map(function (q) { return '<option' + (s.imageQuality === q ? " selected" : "") + ">" + q + "</option>"; }).join("") + "</select></label>" +
-      '<label class="field" style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="autoFlatSetting" ' + (s.autoFlat ? "checked" : "") + ' style="width:20px;height:20px"> <span style="margin:0">Iron new pieces flat automatically</span></label>' +
-      '<label class="field"><span>Closet name</span><input type="text" id="closetNameInput" value="' + esc(s.closetName) + '"></label>' +
-      '<button class="btn btn-sm" data-save-settings>Save settings</button></div>' +
+      '<div class="panel mt"><p class="eyebrow">Optional: Free Google Gemini API key</p>' +
+      '<p class="help mt">Not required. Add a free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> for extra wording polish on outfit notes, Honest takes, and tags. Falls back silently to the on-device engine on any error or daily limit.</p>' +
+      '<label class="field mt"><span>' + (key ? "Saved key: " + esc(masked) : "Paste your Gemini key (optional)") + '</span><input type="password" id="geminiKeyInput" autocomplete="off" placeholder="' + (key ? "Leave blank to keep saved key" : "AIza…") + '"></label>' +
+      '<label class="field"><span>Gemini model</span><input type="text" id="geminiModelInput" value="' + esc(s.geminiModel || DEFAULT_SETTINGS.geminiModel) + '" list="geminiModels"></label>' +
+      '<datalist id="geminiModels"><option value="gemini-3.6-flash"><option value="gemini-3.5-flash-lite"><option value="gemini-3.8-flash"></datalist>' +
+      '<div class="btn-row"><button class="btn btn-primary btn-sm" id="saveKeyBtn">Save key</button><button class="btn btn-sm" id="testKeyBtn">Test key</button>' + (key ? '<button class="btn btn-danger btn-sm" id="clearKeyBtn">Remove key</button>' : "") + "</div>" +
+      '<p class="help mt" id="keyStatus"></p></div>' +
 
-      '<div class="panel"><p class="eyebrow">Demo</p><p class="help mt">The demo loads ' + DEMO_ITEMS.length + " sample pieces and simulated AI results so you can explore without a key.</p>" +
-      '<div class="btn-row mt">' + (state.demo ? '<button class="btn btn-sm btn-danger" data-remove-demo>Remove demo items</button>' : '<button class="btn btn-sm" data-load-demo>Load demo closet</button>') + "</div></div>" +
+      '<div class="panel mt"><p class="eyebrow">Wardrobe</p>' +
+      '<label class="field mt"><span>Closet title</span><input type="text" id="closetNameInput" value="' + esc(s.closetName || "My wardrobe") + '"></label>' +
+      '<label class="check mt"><input type="checkbox" id="autoFlatSetting"' + (s.autoFlat ? " checked" : "") + '><span>Automatically remove background on new photos</span></label>' +
+      '<button class="btn btn-primary btn-sm mt" id="saveSettingsBtn">Save preferences</button></div>' +
 
-      '<div class="panel"><p class="eyebrow">Backup</p><p class="help mt">Export your closet, inspiration, outfits and style profile as one JSON file (images included). The API key is never included.</p>' +
-      '<div class="btn-row mt"><button class="btn btn-sm" data-export>Export backup</button><button class="btn btn-sm" data-import>Import backup</button></div></div>' +
+      '<div class="panel mt"><p class="eyebrow">Demo &amp; backup</p>' +
+      '<div class="btn-row mt">' +
+      (state.items.some(function (i) { return i.demo; })
+        ? '<button class="btn btn-sm" data-remove-demo>Remove demo items</button>'
+        : '<button class="btn btn-sm" data-load-demo>Load demo closet</button>') +
+      '<button class="btn btn-sm" data-export>Export JSON backup</button>' +
+      '<button class="btn btn-sm" data-import>Import backup</button>' +
+      '<button class="btn btn-danger btn-sm" data-wipe>Delete all data</button>' +
+      '</div><div class="note mt">Your photos, tags, and outfits stay on this device in IndexedDB and local storage. Nothing is uploaded to a server.</div></div>';
 
-      '<div class="panel"><p class="eyebrow">Install</p><p class="help mt">On iPhone: open in Safari, tap Share, then “Add to Home Screen”. On Android: Chrome menu → “Install app” or “Add to Home screen”. Installing needs the app to be opened from a web address (https).</p></div>' +
-
-      '<div class="panel"><p class="eyebrow">Danger zone</p><div class="btn-row mt"><button class="btn btn-sm btn-danger" data-wipe>Delete all closet data</button></div></div>' +
-      "</div>");
-
-    var status = w.querySelector("#keyStatus");
-    w.querySelector("[data-save-key]").addEventListener("click", function () {
-      var v = w.querySelector("#apiKeyInput").value.trim();
-      if (!v) { status.textContent = "Paste a key first."; return; }
-      lsSet(LS.key, v);
-      closeSheet(); rerender(); toast("API key saved on this device");
+    var w = openSheet("Settings", html);
+    w.querySelector("#preloadBgBtn").addEventListener("click", function () {
+      var st = w.querySelector("#localAiStatus");
+      st.innerHTML = '<span class="spinner"></span> Downloading background removal model…';
+      callWorker("preload", { bg: true, clip: false }, "Downloading background removal model (~42 MB)").then(function (r) {
+        MODEL_STATUS.bg = r.bg || "loaded";
+        st.textContent = "Ready: " + MODEL_STATUS.bg + " cached offline.";
+      }, function (err) {
+        st.textContent = "Could not preload: " + err.message;
+      });
     });
-    w.querySelector("[data-test-key]").addEventListener("click", function () {
-      var typed = w.querySelector("#apiKeyInput").value.trim();
-      if (typed) lsSet(LS.key, typed);
-      if (!hasKey()) { status.textContent = "Paste a key first."; return; }
-      status.innerHTML = '<span class="spinner"></span> Checking…';
-      testKey().then(function (r) {
-        status.textContent = "Key works." + (r.vision ? "" : " Note: model “" + state.settings.visionModel + "” isn't listed for this key.") + (r.image ? "" : " Note: image model “" + state.settings.imageModel + "” isn't listed for this key.");
-        renderHeader();
-      }, function (err) { status.textContent = err.message; });
+    w.querySelector("#clearModelCacheBtn").addEventListener("click", function () {
+      if (!window.caches) { toast("Cache API unavailable", true); return; }
+      caches.keys().then(function (keys) {
+        return Promise.all(keys.filter(function (k) { return k.indexOf("transformers") >= 0; }).map(function (k) { return caches.delete(k); }));
+      }).then(function () {
+        MODEL_STATUS.bg = "not loaded"; MODEL_STATUS.clip = "not loaded";
+        toast("Model cache cleared");
+      });
     });
-    var clearBtn = w.querySelector("[data-clear-key]");
-    if (clearBtn) clearBtn.addEventListener("click", function () { lsDel(LS.key); closeSheet(); rerender(); toast("API key removed"); });
-    w.querySelector("[data-save-settings]").addEventListener("click", function () {
-      s.visionModel = w.querySelector("#visionModel").value.trim() || DEFAULT_SETTINGS.visionModel;
-      s.imageModel = w.querySelector("#imageModel").value.trim() || DEFAULT_SETTINGS.imageModel;
-      s.imageQuality = w.querySelector("#imageQuality").value;
+    w.querySelector("#saveKeyBtn").addEventListener("click", function () {
+      var v = w.querySelector("#geminiKeyInput").value.trim();
+      if (!v) { toast("Paste a Gemini key first.", true); return; }
+      lsSet(LS.geminiKey, v);
+      s.geminiModel = w.querySelector("#geminiModelInput").value.trim() || DEFAULT_SETTINGS.geminiModel;
+      saveSettings();
+      toast("Optional Gemini key saved");
+      closeSheet(); openSettings();
+    });
+    w.querySelector("#testKeyBtn").addEventListener("click", function () {
+      var st = w.querySelector("#keyStatus");
+      var typed = w.querySelector("#geminiKeyInput").value.trim() || geminiKey();
+      var mod = w.querySelector("#geminiModelInput").value.trim() || DEFAULT_SETTINGS.geminiModel;
+      st.innerHTML = '<span class="spinner"></span> Testing Gemini connection…';
+      testGeminiKey(typed, mod).then(function (r) {
+        st.textContent = "Connected (" + r.model + ").";
+      }, function (err) {
+        st.textContent = err.message + " — App still works 100% locally.";
+      });
+    });
+    var clr = w.querySelector("#clearKeyBtn");
+    if (clr) clr.addEventListener("click", function () { lsDel(LS.geminiKey); toast("Gemini key removed"); closeSheet(); openSettings(); });
+    w.querySelector("#saveSettingsBtn").addEventListener("click", function () {
+      s.geminiModel = w.querySelector("#geminiModelInput").value.trim() || DEFAULT_SETTINGS.geminiModel;
       s.autoFlat = w.querySelector("#autoFlatSetting").checked;
       s.closetName = w.querySelector("#closetNameInput").value.trim() || "My wardrobe";
       saveSettings(); closeSheet(); rerender(); toast("Settings saved");
