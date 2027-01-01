@@ -1,5 +1,5 @@
-/* AI Closet service worker: caches the app shell so it opens offline. Data lives in IndexedDB. */
-const CACHE = "ai-closet-v2";
+/* AI Closet service worker: caches the app shell so it opens offline. Data lives in IndexedDB; ONNX models are cached by Transformers.js in Cache Storage. */
+const CACHE = "ai-closet-free-v3";
 const SHELL = [
   "./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest",
   "./icon.svg", "./icon-192.png", "./icon-512.png",
@@ -13,14 +13,14 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && !k.startsWith("transformers-")).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  // Only handle our own files. OpenAI API calls and remote images always go to the network.
+  // Only intercept same-origin GET requests; CDN scripts, Hugging Face models, and optional Gemini calls go straight through.
   if (e.request.method !== "GET" || url.origin !== self.location.origin) return;
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then((hit) => {
