@@ -303,3 +303,82 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
  .looks-head .section-title{font-size:21px}
  .closet-toolbar .chip{padding:6px 10px;font-size:12.5px;min-height:32px}
 }
+
+
+/* On-device AI model download progress bar & Check tags */
+.model-progress {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 10px 16px;
+  background: #fafafa;
+  border-bottom: 1px solid var(--line, #e6e6e6);
+  font-size: 13px;
+}
+.model-progress-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.model-progress-title {
+  font-weight: 600;
+  color: #111;
+}
+.model-progress-meta {
+  color: #666;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.model-progress-bar {
+  width: 100%;
+  height: 5px;
+  background: #e8e8e8;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.model-progress-fill {
+  height: 100%;
+  background: #111;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+.gap-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  margin-right: 6px;
+}
+.gap-badge.buy { background: #111; color: #fff; }
+.gap-badge.stop { background: #f2f2f2; color: #111; border: 1px solid #d4d4d4; }
+.gap-badge.keep { background: #fff; color: #444; border: 1px solid #e0e0e0; }
+.gap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+.gap-row {
+  padding: 12px 14px;
+  border: 1px solid #ebebeb;
+  border-radius: 12px;
+  background: #fff;
+}
+.gap-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.gap-row p {
+  margin: 0;
+  font-size: 13px;
+  color: #555;
+  line-height: 1.45;
+}
