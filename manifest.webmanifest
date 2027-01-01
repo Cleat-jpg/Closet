@@ -1,7 +1,7 @@
 {
   "name": "AI Closet & Stylist",
   "short_name": "AI Closet",
-  "description": "Digital closet and AI stylist: flat-lay renders, auto-tagging, inspiration board, Style me outfits, and wardrobe gaps.",
+  "description": "Free on-device digital closet and stylist: background removal, CLIP auto-tagging, inspiration board, Style me outfits, and wardrobe gap check.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
@@ -10,25 +10,25 @@
   "theme_color": "#ffffff",
   "icons": [
     {
-      "src": "./icon-192.png",
+      "src": "icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icon-512.png",
+      "src": "icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icon-maskable-512.png",
+      "src": "icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "./icon.svg",
+      "src": "icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
